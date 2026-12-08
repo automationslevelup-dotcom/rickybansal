@@ -77,9 +77,9 @@ type LabelFn = (key: string, fallback: string) => string;
 function Letterhead({ L }: { L: LabelFn }) {
   void L;
   return (
-    <div className="w-full max-w-none overflow-hidden bg-white" style={{ aspectRatio: "1055 / 314" }}>
+    <div className="w-full max-w-none overflow-hidden bg-white" style={{ aspectRatio: "1055 / 280" }}>
       {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img src="/prescription/letterhead-vda.jpg" alt="Letterhead" className="block h-full w-full object-cover object-top" />
+      <img src="/prescription/letterhead-vda.jpg" alt="Letterhead" className="block h-full w-full object-fill" />
     </div>
   );
 }
