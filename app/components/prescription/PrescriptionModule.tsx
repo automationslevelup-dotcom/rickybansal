@@ -196,7 +196,7 @@ export function PrescriptionPad() {
         .then((r) => r.json())
         .then((j) => {
           if (j.ok) {
-            setChart(j.chart); setGochar(j.gochar || null); setGocharPlanets(j.gocharPlanets || null); setKundali(j.kundali); setKundaliState("done");
+            setChart(j.chart); setGochar(j.gochar || null); setGocharPlanets(j.gocharPlanets || null); setKundali(j.varshphal ? { ...j.kundali, varshphal: j.varshphal } : j.kundali); setKundaliState("done");
             // reset chart selector to D1
             // Compute full Vimshottari dasha tree (client-side, no extra API call)
             const kk2 = j.kundali as { planets?: { name: string; lon: number }[] };
@@ -420,16 +420,17 @@ export function PrescriptionPad() {
       ...k.planets.map((p) => ({ name: p.name, sign: p.sign, degree: dm(within(p.lon)), nakshatra: `${p.nakshatra} (${pada(p.lon)})`, house: p.house })),
     ];
     const kin = { ascendant_lon: ascLon, planets: k.planets.map((p) => ({ name: p.name, abbr: p.abbr, color: p.color, lon: p.lon })) };
-    const codes: VargaCode[] = Array.from(new Set<VargaCode>([...PDF_ALWAYS, ...pdfVargas]));
     const retroSet = new Set(k.planets.filter((p) => p.retro).map((p) => p.name));
-    const charts = codes.map((code) => {
+    const mkVarga = (code: VargaCode) => {
       const v = buildVargaChart(kin, code);
       return {
         title: `${v.title}`,
         ascSign: v.ascSign,
         planets: v.planets.map((p) => ({ name: p.name, abbr: p.abbr, house: p.house, degree: Math.floor(Number.parseInt(p.degree, 10) || 0), retro: code === "D1" && retroSet.has(p.name) })),
       };
-    });
+    };
+    // PDF order: D1, D9 (row 1) → Moon chart, Varshphal chart (row 2) → any extra vargas the astrologer ticked.
+    const charts = PDF_ALWAYS.map(mkVarga);
 
     // Chandra/Moon chart: keep the same natal planetary longitudes, but use
     // the Moon's sign as the first house. This is a genuine Chandra Lagna chart,
@@ -448,6 +449,22 @@ export function PrescriptionPad() {
         })),
       });
     }
+
+    // Varshphal (solar-return) chart: computed by /api/kundli for the current Varshphal year.
+    const vp = (kundali as { varshphal?: { year: number; age: number; kundali: { asc_rashi: number; planets: (KPlanet & { name: string })[] } } } | null)?.varshphal;
+    if (vp?.kundali?.planets?.length) {
+      charts.push({
+        title: `वर्षफल कुण्डली (${vp.year}, आयु ${vp.age})`,
+        ascSign: vp.kundali.asc_rashi,
+        planets: vp.kundali.planets.map((p) => ({
+          name: p.name, abbr: p.abbr, house: p.house,
+          degree: Math.floor(((p.lon % 30) + 30) % 30),
+          retro: !!p.retro,
+        })),
+      });
+    }
+    // extra ticked vargas (D1 / D9 already included above)
+    pdfVargas.filter((c) => !PDF_ALWAYS.includes(c)).forEach((c) => charts.push(mkVarga(c)));
     const f2 = (d: Date) => `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}/${d.getFullYear()}`;
     const dashaTable = (fullDasha ?? []).map((md) => ({
       lord: md.lord, from: f2(md.start), to: f2(md.end), years: Math.round((md.end.getTime() - md.start.getTime()) / (365.25 * 86400000)), current: md.status === "current",
