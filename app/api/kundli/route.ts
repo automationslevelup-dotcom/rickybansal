@@ -38,6 +38,7 @@ function computeVarshphalChart(
   natal: ReturnType<typeof computeKundli>,
   birth: { y: number; m: number; d: number; hh: number; mm: number },
   lat: number, lon: number, tzone: number,
+  wantedAge?: number,
 ) {
   const natalSun = natal.planets.find((p) => p.name === "सूर्य")?.lon;
   if (natalSun === undefined) return null;
@@ -50,10 +51,18 @@ function computeVarshphalChart(
     }
     return new Date(t);
   };
-  const now = new Date();
-  let year = now.getUTCFullYear();
-  let at = returnIn(year);
-  if (at.getTime() > now.getTime()) { year -= 1; at = returnIn(year); }
+  let year: number;
+  let at: Date;
+  if (wantedAge !== undefined) {
+    // astrologer picked an age: the solar return that completes `wantedAge` years
+    year = birth.y + wantedAge;
+    at = returnIn(year);
+  } else {
+    const now = new Date();
+    year = now.getUTCFullYear();
+    at = returnIn(year);
+    if (at.getTime() > now.getTime()) { year -= 1; at = returnIn(year); }
+  }
   const age = year - birth.y;
   if (age < 0) return null;
   const local = new Date(at.getTime() + tzone * 3600000 + 30000); // round to nearest minute
@@ -136,7 +145,10 @@ export async function POST(req: Request) {
 
     // Varshphal must never break the main kundali — fail soft.
     let varshphal: ReturnType<typeof computeVarshphalChart> = null;
-    try { varshphal = computeVarshphalChart(k, { y, m, d, hh: hh || 0, mm: mm || 0 }, lat, lon, tzone); } catch { varshphal = null; }
+    try {
+      const reqAge = Math.round(Number(b.vpAge));
+      varshphal = computeVarshphalChart(k, { y, m, d, hh: hh || 0, mm: mm || 0 }, lat, lon, tzone, Number.isFinite(reqAge) && reqAge >= 1 && reqAge <= 120 ? reqAge : undefined);
+    } catch { varshphal = null; }
 
     return NextResponse.json({
       ok: true,
