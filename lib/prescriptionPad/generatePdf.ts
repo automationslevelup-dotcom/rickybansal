@@ -461,7 +461,11 @@ export async function generatePrescriptionPdf(data: PrescriptionPdfData, mode: P
   };
   const charts = data.charts && data.charts.length ? data.charts : (data.planets.length ? [{ title: `${L("heading_kundali", "लग्न कुण्डली")} (D1)`, ascSign: data.ascRashi ?? 0, planets: data.planets }] : []);
   {
-    const size = 78, gap = CW - size * 2;
+    // Default 78mm. With 3+ charts, shrink so that TWO rows (D1·D9 / Moon·Varshphal) fit together on one page.
+    const rowOverhead = 11; // 6mm title + 5mm gap below each row
+    const avail = bottomLimitFor(cursor.pageIndex) - cursor.yMm;
+    const size = charts.length > 2 ? Math.max(58, Math.min(78, Math.floor((avail - 1) / 2 - rowOverhead))) : 78;
+    const gap = CW - size * 2;
     for (let i = 0; i < charts.length; i += 2) {
       ensureSpace(size + 8);
       const top = cursor.yMm;
