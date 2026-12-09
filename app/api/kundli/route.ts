@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { verifyToken, COOKIE_NAME } from "@/lib/auth";
 import { CITIES } from "@/lib/calculators";
-import { computeKundli, chartSvgDataUri, RASHIS, PLANET_COLORS, isPlanetRetrograde } from "@/lib/vedic";
+import { computeKundli, chartSvgDataUri, RASHIS, PLANET_COLORS, isPlanetRetrograde, ayanamsa } from "@/lib/vedic";
 import * as A from "astronomy-engine";
 
 export const dynamic = "force-dynamic";
@@ -27,6 +27,46 @@ const PLANET_BODY_MAP: Record<string, A.Body | null> = {
   "बुध": A.Body.Mercury, "गुरु": A.Body.Jupiter, "शुक्र": A.Body.Venus,
   "शनि": A.Body.Saturn, "राहु": null, "केतु": null,
 };
+
+
+/**
+ * Varshphal (annual / solar-return) chart: the chart cast for the exact moment the transiting
+ * sidereal (Lahiri) Sun returns to its natal longitude, at the birth place. The latest return
+ * that has already happened is used (i.e. the current Varshphal year).
+ */
+function computeVarshphalChart(
+  natal: ReturnType<typeof computeKundli>,
+  birth: { y: number; m: number; d: number; hh: number; mm: number },
+  lat: number, lon: number, tzone: number,
+) {
+  const natalSun = natal.planets.find((p) => p.name === "सूर्य")?.lon;
+  if (natalSun === undefined) return null;
+  const sunSid = (dt: Date) => (((A.SunPosition(dt).elon - ayanamsa(dt)) % 360) + 360) % 360;
+  const returnIn = (year: number) => {
+    let t = Date.UTC(year, birth.m - 1, birth.d, birth.hh, birth.mm) - tzone * 3600000;
+    for (let i = 0; i < 8; i++) {
+      const diff = ((natalSun - sunSid(new Date(t)) + 540) % 360) - 180; // signed, -180..180
+      t += (diff / 0.9856) * 86400000;
+    }
+    return new Date(t);
+  };
+  const now = new Date();
+  let year = now.getUTCFullYear();
+  let at = returnIn(year);
+  if (at.getTime() > now.getTime()) { year -= 1; at = returnIn(year); }
+  const age = year - birth.y;
+  if (age < 0) return null;
+  const local = new Date(at.getTime() + tzone * 3600000 + 30000); // round to nearest minute
+  const k = computeKundli({
+    day: local.getUTCDate(), month: local.getUTCMonth() + 1, year: local.getUTCFullYear(),
+    hour: local.getUTCHours(), min: local.getUTCMinutes(), lat, lon, tzone,
+  });
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return {
+    year, age, kundali: k,
+    date: `${pad(local.getUTCDate())}/${pad(local.getUTCMonth() + 1)}/${local.getUTCFullYear()} ${pad(local.getUTCHours())}:${pad(local.getUTCMinutes())}`,
+  };
+}
 
 /**
  * Generate an accurate Lagna Kundali for the prescription pad.
@@ -94,9 +134,14 @@ export async function POST(req: Request) {
       };
     });
 
+    // Varshphal must never break the main kundali — fail soft.
+    let varshphal: ReturnType<typeof computeVarshphalChart> = null;
+    try { varshphal = computeVarshphalChart(k, { y, m, d, hh: hh || 0, mm: mm || 0 }, lat, lon, tzone); } catch { varshphal = null; }
+
     return NextResponse.json({
       ok: true,
       kundali: k,
+      varshphal,
       chart: chartSvgDataUri(k, "D1", "#a01414"),
       d9: chartSvgDataUri(k, "D9", "#a01414"),     // Navamsa — UI only
       gochar: chartSvgDataUri(gocharForChart, "D1", "#1a5276", new Set(gocharPlanets.filter((p) => p.retrograde && p.name !== "राहु" && p.name !== "केतु").map((p) => p.name))),
