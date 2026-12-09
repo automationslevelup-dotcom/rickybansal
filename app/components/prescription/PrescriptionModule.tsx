@@ -146,6 +146,14 @@ export function PrescriptionPad() {
   /** Fields the astrologer has typed into (or that came from a loaded record) —
    *  auto-fill must NEVER overwrite these, so manual corrections stick + save. */
   const manualDasha = useRef<Record<string, boolean>>({});
+  // Varshphal (solar-return) chart: age is prefilled with the current age, astrologer can change it
+  type VarshphalData = { year: number; age: number; date: string; kundali: { asc_rashi: number; planets: KPlanet[] } };
+  const [vp, setVp] = useState<VarshphalData | null>(null);
+  const [vpAge, setVpAge] = useState("");
+  const [vpCur, setVpCur] = useState("");
+  const vpManual = useRef(false);
+  const vpAgeRef = useRef("");
+  vpAgeRef.current = vpAge;
   const markDasha = (key: string) => { manualDasha.current[key] = true; };
 
   const [saving, setSaving] = useState(false);
@@ -180,6 +188,26 @@ export function PrescriptionPad() {
     fetchToday();
   }, [fetchToday]);
 
+  // new birth details → go back to the current-age Varshphal
+  useEffect(() => { vpManual.current = false; }, [dob, tob, place]);
+
+  // Varshphal age changed by the astrologer → recompute only the Varshphal chart
+  useEffect(() => {
+    if (!vpManual.current || !dob || !tob || !place.trim()) return;
+    const a = Math.round(Number(vpAge));
+    if (!Number.isFinite(a) || a < 1 || a > 120) return;
+    const city = CITIES.find((x) => x.name.toLowerCase() === place.toLowerCase());
+    const coords = placeCoords || (city ? { lat: city.lat, lon: city.lon, tzone: city.tzone } : null);
+    const t = setTimeout(() => {
+      fetch("/api/kundli", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dob, tob, place, lat: coords?.lat, lon: coords?.lon, tzone: coords?.tzone, vpAge: a }) })
+        .then((r) => r.json())
+        .then((j) => { if (j.ok && j.varshphal) setVp(j.varshphal); })
+        .catch(() => {});
+    }, 400);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vpAge]);
+
   // auto-generate Kundali + auto-fill dasha once birth date + time are present
   useEffect(() => {
     if (!dob || !tob) return;
@@ -192,11 +220,13 @@ export function PrescriptionPad() {
     const coords = placeCoords || (city ? { lat: city.lat, lon: city.lon, tzone: city.tzone } : null);
     setKundaliState("loading");
     const t = setTimeout(() => {
-      fetch("/api/kundli", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dob, tob, place, lat: coords?.lat, lon: coords?.lon, tzone: coords?.tzone }) })
+      fetch("/api/kundli", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dob, tob, place, lat: coords?.lat, lon: coords?.lon, tzone: coords?.tzone, vpAge: vpManual.current ? Number(vpAgeRef.current) : undefined }) })
         .then((r) => r.json())
         .then((j) => {
           if (j.ok) {
-            setChart(j.chart); setGochar(j.gochar || null); setGocharPlanets(j.gocharPlanets || null); setKundali(j.varshphal ? { ...j.kundali, varshphal: j.varshphal } : j.kundali); setKundaliState("done");
+            setVp(j.varshphal || null);
+            if (j.varshphal && !vpManual.current) { setVpAge(String(j.varshphal.age)); setVpCur(String(j.varshphal.age)); }
+            setChart(j.chart); setGochar(j.gochar || null); setGocharPlanets(j.gocharPlanets || null); setKundali(j.kundali); setKundaliState("done");
             // reset chart selector to D1
             // Compute full Vimshottari dasha tree (client-side, no extra API call)
             const kk2 = j.kundali as { planets?: { name: string; lon: number }[] };
@@ -451,8 +481,7 @@ export function PrescriptionPad() {
     }
 
     // Varshphal (solar-return) chart: computed by /api/kundli for the current Varshphal year.
-    const vp = (kundali as { varshphal?: { year: number; age: number; kundali: { asc_rashi: number; planets: (KPlanet & { name: string })[] } } } | null)?.varshphal;
-    if (vp?.kundali?.planets?.length) {
+        if (vp?.kundali?.planets?.length) {
       charts.push({
         title: `वर्षफल कुण्डली (${vp.year}, आयु ${vp.age})`,
         ascSign: vp.kundali.asc_rashi,
@@ -781,6 +810,26 @@ export function PrescriptionPad() {
 
           {/* Row 2: Charts section — all 16 Shodashavarga (D9 is one of them); tick to include in the PDF report */}
           {chart && <VargaCharts kundali={kundali} included={pdfVargas} onIncludedChange={setPdfVargas} />}
+
+          {/* Varshphal chart — which age goes into the PDF report (prefilled with the current age) */}
+          {chart && (
+            <div className="mt-3 flex flex-wrap items-end gap-3 rounded-lg border border-[#c8902c]/40 bg-[#fffaf0] p-3">
+              <div>
+                <label className="mb-0.5 block text-[11px] font-bold text-[#a01414]">वर्षफल कुण्डली — कौन सी आयु की जोड़नी है</label>
+                <input
+                  type="number" min={1} max={120} inputMode="numeric" className={`${inp} w-28`} value={vpAge}
+                  onChange={(e) => { vpManual.current = true; setVpAge(e.target.value); }}
+                />
+              </div>
+              <button type="button" className="rounded-md border border-[#a01414]/40 px-3 py-1.5 text-[11px] font-bold text-[#a01414]"
+                onClick={() => { if (vpCur) { vpManual.current = true; setVpAge(vpCur); } }}>
+                वर्तमान आयु
+              </button>
+              <p className="text-[11px] text-ink/60">
+                {vp ? `PDF में: वर्षफल ${vp.year} · आयु ${vp.age} · सूर्य वापसी ${vp.date}` : "जन्म विवरण भरने पर वर्षफल चार्ट बनेगा"}
+              </p>
+            </div>
+          )}
 
           {/* Row 3: Dasha fields (editable) */}
           <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
