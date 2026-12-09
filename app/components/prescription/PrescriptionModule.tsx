@@ -430,6 +430,24 @@ export function PrescriptionPad() {
         planets: v.planets.map((p) => ({ name: p.name, abbr: p.abbr, house: p.house, degree: Math.floor(Number.parseInt(p.degree, 10) || 0), retro: code === "D1" && retroSet.has(p.name) })),
       };
     });
+
+    // Chandra/Moon chart: keep the same natal planetary longitudes, but use
+    // the Moon's sign as the first house. This is a genuine Chandra Lagna chart,
+    // not a duplicate of D1 with its title changed.
+    const moon = k.planets.find((p) => p.name === "चंद्र" || p.name === "Moon");
+    if (moon) {
+      const moonSign = Math.floor((((moon.lon % 360) + 360) % 360) / 30);
+      charts.push({
+        title: "चन्द्र कुण्डली (Moon Chart)",
+        ascSign: moonSign,
+        planets: k.planets.map((p) => ({
+          name: p.name, abbr: p.abbr,
+          house: (Math.floor((((p.lon % 360) + 360) % 360) / 30) - moonSign + 12) % 12 + 1,
+          degree: Math.floor(((p.lon % 30) + 30) % 30),
+          retro: retroSet.has(p.name),
+        })),
+      });
+    }
     const f2 = (d: Date) => `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}/${d.getFullYear()}`;
     const dashaTable = (fullDasha ?? []).map((md) => ({
       lord: md.lord, from: f2(md.start), to: f2(md.end), years: Math.round((md.end.getTime() - md.start.getTime()) / (365.25 * 86400000)), current: md.status === "current",
