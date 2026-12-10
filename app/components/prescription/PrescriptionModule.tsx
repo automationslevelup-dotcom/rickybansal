@@ -12,7 +12,8 @@ import { BirthChildKundali } from "./BirthChildKundali";
 import { VargaCharts, PDF_ALWAYS } from "./VargaCharts";
 import type { VargaCode } from "@/lib/varga";
 import { buildVargaChart } from "@/lib/vargaChart";
-import { AspectChart, AspectChips, AspectSummary, enName, type AspectChartData, type AspectPlanet } from "./AspectChart";
+import { vargaLongitude } from "@/lib/varga";
+import { AspectChart, AspectChips, AspectSummary, AspectTable, enName, type AspectChartData, type AspectPlanet } from "./AspectChart";
 
 /* ---------------- types ---------------- */
 type Rem = { id: string; planet: string; title: string; enabled?: boolean };
@@ -71,29 +72,6 @@ function parseDMY(str: string): string {
    Every line is admin-editable via the padLabels collection (resolver `L`). */
 type LabelFn = (key: string, fallback: string) => string;
 
-/* The letterhead artwork is 1055×1491. Header = its top 314px (logo, name, phone / e-mail / social strip),
-   footer = its bottom 236px (services strip + tagline).
-   Both are cropped with exact aspect ratios, so the complete header and the complete
-   footer + services + QR are always visible, on phones and desktops alike. */
-function Letterhead({ L }: { L: LabelFn }) {
-  void L;
-  return (
-    <div className="w-full max-w-none overflow-hidden bg-white" style={{ height: "17.85vw" }}>
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img src="/prescription/header-vda.jpg" alt="Vedic Divine Astro header" className="block h-full w-full object-fill" />
-    </div>
-  );
-}
-function Footer({ L }: { L: LabelFn }) {
-  void L;
-  return (
-    <div className="w-full max-w-none overflow-hidden bg-white" style={{ aspectRatio: "1055 / 236" }}>
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img src="/prescription/letterhead-vda.jpg" alt="Letterhead footer" className="block h-full w-full object-cover object-bottom" />
-    </div>
-  );
-}
-
 /* ---------------- main ---------------- */
 export function PrescriptionPad() {
   const [view, setView] = useState<"rx" | "milan" | "birth">("rx");
@@ -128,7 +106,7 @@ export function PrescriptionPad() {
   const [placeCoords, setPlaceCoords] = useState<{ lat: number; lon: number; tzone: number } | null>(null);
   const [chart, setChart] = useState<string | null>(null);
   const [gochar, setGochar] = useState<string | null>(null);
-  const [gocharPlanets, setGocharPlanets] = useState<{ name: string; rashi: string; house: number; degree: string; nakshatra: string; retrograde: boolean; color: string }[] | null>(null);
+  const [gocharPlanets, setGocharPlanets] = useState<{ name: string; rashi: string; house: number; degree: string; lon?: number; nakshatra: string; retrograde: boolean; color: string }[] | null>(null);
   const [kundali, setKundali] = useState<unknown>(null);
   const [kundaliState, setKundaliState] = useState<"idle" | "loading" | "done" | "error">("idle");
   const [zoom, setZoom] = useState(false);
@@ -665,24 +643,36 @@ export function PrescriptionPad() {
   }, [sideOpen]);
 
   /** Chart data for the on-screen aspect chart, one entry per toggle. The PDF keeps using its own charts. */
+  /** precise degree inside the sign: 12°34'56" (from absolute sidereal longitude) */
+  const fmtDMS = (lon: number) => {
+    const t = Math.round((((lon % 30) + 30) % 30) * 3600); // arc-seconds inside the sign
+    const tt = t >= 108000 ? 107999 : t;
+    return `${Math.floor(tt / 3600)}°${String(Math.floor((tt % 3600) / 60)).padStart(2, "0")}'${String(tt % 60).padStart(2, "0")}"`;
+  };
   const aspectViews = useMemo<Record<ChartView, AspectChartData | null>>(() => {
     const k = kundali as { asc_rashi?: number; ascendant_lon?: number; planets?: KPlanet[] } | null;
     const ok = !!k && Array.isArray(k.planets) && k.planets.length > 0 && typeof k.asc_rashi === "number";
-    const mine = (ps: { name: string; color?: string; house: number }[]) => ps.map((p) => ({ name: p.name, color: p.color, house: p.house }));
+    const mine = (ps: { name: string; color?: string; house: number; deg?: string; retro?: boolean }[]) => ps.map((p) => ({ name: p.name, color: p.color, house: p.house, deg: p.deg, retro: p.retro }));
     let d9: AspectChartData | null = null;
     if (ok && typeof k!.ascendant_lon === "number") {
       try {
         const v = buildVargaChart({ ascendant_lon: k!.ascendant_lon, planets: k!.planets!.map((p) => ({ name: p.name, abbr: p.abbr, color: p.color, lon: p.lon })) }, "D9");
-        d9 = { ascSign: v.ascSign, planets: mine(v.planets) };
+        const lonOf = new Map(k!.planets!.map((p) => [p.name, p.lon]));
+        d9 = {
+          ascSign: v.ascSign,
+          ascDeg: fmtDMS(vargaLongitude(k!.ascendant_lon, "D9")),
+          planets: mine(v.planets.map((p) => ({ name: p.name, color: p.color, house: p.house, deg: fmtDMS(vargaLongitude(lonOf.get(p.name) ?? 0, "D9")) }))),
+        };
       } catch { d9 = null; }
     }
     return {
-      D1: ok ? { ascSign: k!.asc_rashi!, planets: mine(k!.planets!) } : null,
+      D1: ok ? { ascSign: k!.asc_rashi!, ascDeg: typeof k!.ascendant_lon === "number" ? fmtDMS(k!.ascendant_lon) : undefined, planets: mine(k!.planets!.map((p) => ({ name: p.name, color: p.color, house: p.house, deg: fmtDMS(p.lon), retro: !!p.retro }))) } : null,
       D9: d9,
       // transits are framed on the natal lagna (same as the existing Gochar image)
-      Gochar: ok && gocharPlanets?.length ? { ascSign: k!.asc_rashi!, planets: mine(gocharPlanets) } : null,
-      Varshphal: vp?.kundali?.planets?.length ? { ascSign: vp.kundali.asc_rashi, planets: mine(vp.kundali.planets) } : null,
+      Gochar: ok && gocharPlanets?.length ? { ascSign: k!.asc_rashi!, planets: mine(gocharPlanets.map((p) => ({ name: p.name, color: p.color, house: p.house, deg: typeof p.lon === "number" ? fmtDMS(p.lon) : p.degree, retro: p.retrograde }))), ascDeg: typeof k!.ascendant_lon === "number" ? fmtDMS(k!.ascendant_lon) : undefined } : null,
+      Varshphal: vp?.kundali?.planets?.length ? { ascSign: vp.kundali.asc_rashi, planets: mine(vp.kundali.planets.map((p) => ({ name: p.name, color: p.color, house: p.house, deg: fmtDMS(p.lon), retro: !!p.retro }))) } : null,
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kundali, gocharPlanets, vp]);
   const curView = aspectViews[chartView];
   const viewTitle = chartView === "D1" ? "Lagna Kundli (D1)" : chartView === "D9" ? "Navamsha (D9)" : chartView === "Gochar" ? "Gochar (current transit)" : `Varshphal${vp ? ` ${vp.year} · Age ${vp.age}` : ""}`;
@@ -763,6 +753,7 @@ export function PrescriptionPad() {
         {curView && <AspectChart data={curView} selected={aspectSel} onSelect={setAspectSel} />}
         <div className="mt-3"><AspectChips data={curView} selected={aspectSel} onSelect={setAspectSel} /></div>
         <div className="mt-2"><AspectSummary data={curView} selected={aspectSel} /></div>
+        <div className="mt-4"><AspectTable data={curView} /></div>
       </div>
     </div>
   );
@@ -771,12 +762,10 @@ export function PrescriptionPad() {
     <div className="flex min-h-screen w-full flex-col overflow-x-hidden bg-[#f6efe2] print:bg-white">
       <style>{`@media print { .rx-noprint { display:none !important; } .rx-print-footer { position:fixed; bottom:0; left:0; right:0; } }`}</style>
 
-      {/* ===== PAGE HEADER (top) ===== */}
-      <header className="rx-noprint bg-white shadow-md"><Letterhead L={L} /></header>
-
       {/* ===== MENU + ACTIONS ===== */}
       <div className="rx-noprint bg-[#5f0a14] shadow-md">
         <div className="mx-auto flex w-full max-w-[1400px] flex-wrap items-center gap-x-4 gap-y-2 px-3 py-2.5">
+          <span className="shrink-0 text-lg font-extrabold text-white">Vedic Divine Astro</span>
           <nav className="flex min-w-0 max-w-full gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" aria-label="Sections">
             {([
               ["rx", "Prescription"],
@@ -934,6 +923,7 @@ export function PrescriptionPad() {
               </div>
               <div className="mt-3"><AspectChips data={curView} selected={aspectSel} onSelect={setAspectSel} /></div>
               <div className="mt-3"><AspectSummary data={curView} selected={aspectSel} /></div>
+              {curView && <div className="mt-4"><p className="mb-1.5 text-sm font-extrabold text-[#8a2020]">Planet positions (exact degree in sign)</p><AspectTable data={curView} /></div>}
             </section>
 
             {/* ---- Charts to print in PDF (+ Varshphal age) ---- */}
@@ -1308,9 +1298,6 @@ export function PrescriptionPad() {
       </main>
 
       </>)}
-
-      {/* ===== PAGE FOOTER (end) ===== */}
-      <footer className="rx-noprint mt-2 shadow-inner"><Footer L={L} /></footer>
 
       {/* zoom modals — interactive chart, same data as the Kundli card */}
       {zoom && curView && zoomModal(() => setZoom(false))}
