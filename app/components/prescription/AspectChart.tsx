@@ -52,15 +52,18 @@ const ord = (n: number) => `${n}${n === 1 ? "st" : n === 2 ? "nd" : n === 3 ? "r
 export interface AspectChartData {
   /** ascendant sign 0-11 (only used for the sign numbers in the chart) */
   ascSign: number;
-  planets: { name: string; color?: string; house: number }[];
+  /** ascendant degree inside its sign, already formatted (e.g. 12°34'56") */
+  ascDeg?: string;
+  /** `deg` = degree inside the sign, already formatted precisely (°′″) */
+  planets: { name: string; color?: string; house: number; deg?: string; retro?: boolean }[];
 }
-interface Placed { key: AspectPlanet; house: number; color: string }
+interface Placed { key: AspectPlanet; house: number; color: string; deg?: string; retro?: boolean }
 function place(data: AspectChartData | null): Placed[] {
   if (!data) return [];
   const out: Placed[] = [];
   for (const p of data.planets) {
     const key = planetEn(p.name);
-    if (key && Number.isFinite(p.house) && p.house >= 1 && p.house <= 12) out.push({ key, house: p.house, color: p.color || FALLBACK_COLOR[key] });
+    if (key && Number.isFinite(p.house) && p.house >= 1 && p.house <= 12) out.push({ key, house: p.house, color: p.color || FALLBACK_COLOR[key], deg: p.deg, retro: p.retro });
   }
   return out;
 }
@@ -73,16 +76,16 @@ const centroid = (i: number): [number, number] => {
 };
 const CENTERS = N_POLY.map((_, i) => centroid(i));
 
-type Item = { key: AspectPlanet | "As"; color: string };
+type Item = { key: AspectPlanet | "As"; color: string; deg?: string };
 function slot(i: number, idx: number, n: number): [number, number] {
   const [cx, cy] = N_LABEL[i];
   const diamond = i % 3 === 0;
   const cols = n > (diamond ? 4 : 2) ? 2 : 1;
   const rows = Math.ceil(n / cols);
-  const gap = cols === 2 ? 17 : 19;
+  const gap = cols === 2 ? 31 : 33;
   const col = cols === 2 ? idx % 2 : 0;
   const row = Math.floor(idx / cols);
-  return [cx + (cols === 2 ? (col ? 17 : -17) : 0), cy + (i === 0 ? 4 : 0) + (row - (rows - 1) / 2) * gap];
+  return [cx + (cols === 2 ? (col ? 24 : -24) : 0), cy + (i === 0 ? 4 : 0) + (row - (rows - 1) / 2) * gap];
 }
 
 /* ---------------- chart ---------------- */
@@ -94,8 +97,8 @@ export function AspectChart({ data, selected, onSelect }: { data: AspectChartDat
   const hitHouses = new Set(hits.map((h) => h.house));
 
   const items: Item[][] = Array.from({ length: 12 }, () => []);
-  items[0].push({ key: "As", color: "#7a1020" });
-  placed.forEach((p) => items[p.house - 1].push({ key: p.key, color: p.color }));
+  items[0].push({ key: "As", color: "#7a1020", deg: data.ascDeg });
+  placed.forEach((p) => items[p.house - 1].push({ key: p.key, color: p.color, deg: p.deg }));
 
   const pos = new Map<string, [number, number]>();
   items.forEach((list, i) => list.forEach((it, idx) => pos.set(it.key, slot(i, idx, list.length))));
@@ -126,7 +129,9 @@ export function AspectChart({ data, selected, onSelect }: { data: AspectChartDat
       {items.map((list, i) => list.map((it, idx) => {
         const [x, y] = slot(i, idx, list.length);
         const fs = list.length > 4 ? 14 : 16;
-        if (it.key === "As") return <text key="As" x={x} y={y} textAnchor="middle" dominantBaseline="central" fontSize={fs} fontWeight={800} fill={it.color} pointerEvents="none">As</text>;
+        const short = it.deg ? it.deg.replace(/[″"]$/, "") : ""; // chart shows °′ + seconds without the trailing mark
+        const degEl = (on: boolean) => short ? <text x={x} y={y + 12} textAnchor="middle" dominantBaseline="central" fontSize={8.5} fontWeight={600} fill={on ? NAVY : "#6b5a44"} pointerEvents="none">{short}</text> : null;
+        if (it.key === "As") return <g key="As" pointerEvents="none"><text x={x} y={y - 4} textAnchor="middle" dominantBaseline="central" fontSize={fs} fontWeight={800} fill={it.color}>As</text>{degEl(false)}</g>;
         const on = selected === it.key;
         const toggle = () => onSelect(on ? null : it.key as AspectPlanet);
         return (
@@ -140,8 +145,9 @@ export function AspectChart({ data, selected, onSelect }: { data: AspectChartDat
             onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } }}
             style={{ cursor: "pointer", outline: "none" }}
           >
-            <circle cx={x} cy={y} r={13} fill={on ? NAVY : "transparent"} />
-            <text x={x} y={y} textAnchor="middle" dominantBaseline="central" fontSize={fs} fontWeight={800} fill={on ? "#fff" : it.color}>{ABBR[it.key as AspectPlanet]}</text>
+            <rect x={x - 21} y={y - 14} width="42" height="29" rx="8" fill={on ? "#e4e6fb" : "transparent"} stroke={on ? NAVY : "none"} strokeWidth="1.5" />
+            <text x={x} y={y - 4} textAnchor="middle" dominantBaseline="central" fontSize={fs} fontWeight={800} fill={on ? NAVY : it.color}>{ABBR[it.key as AspectPlanet]}</text>
+            {degEl(on)}
           </g>
         );
       }))}
@@ -152,7 +158,7 @@ export function AspectChart({ data, selected, onSelect }: { data: AspectChartDat
         const dx = to[0] - from[0], dy = to[1] - from[1];
         const len = Math.hypot(dx, dy) || 1;
         const ux = dx / len, uy = dy / len;
-        const x1 = from[0] + ux * 15, y1 = from[1] + uy * 15;
+        const x1 = from[0] + ux * 20, y1 = from[1] + uy * 20;
         const x2 = to[0] - ux * 9, y2 = to[1] - uy * 9;
         const bx = x1 + (x2 - x1) * 0.42, by = y1 + (y2 - y1) * 0.42;
         return (
@@ -209,5 +215,34 @@ export function AspectSummary({ data, selected }: { data: AspectChartData | null
         );
       })}
     </p>
+  );
+}
+
+/* ---------------- precise positions table ---------------- */
+const SIGNS_EN = ["Aries", "Taurus", "Gemini", "Cancer", "Leo", "Virgo", "Libra", "Scorpio", "Sagittarius", "Capricorn", "Aquarius", "Pisces"];
+export function AspectTable({ data }: { data: AspectChartData | null }) {
+  const placed = useMemo(() => place(data), [data]);
+  if (!data || placed.length === 0) return null;
+  const sign = (house: number) => SIGNS_EN[(data.ascSign + house - 1) % 12];
+  const th = "border border-[#c8902c]/30 px-2 py-1.5 text-left font-bold text-[#8a2020]";
+  const td = "border border-[#c8902c]/20 px-2 py-1.5";
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full border-collapse text-xs sm:text-sm">
+        <caption className="sr-only">Planet positions</caption>
+        <thead><tr className="bg-[#fdf3d6]"><th className={th}>Planet</th><th className={th}>Sign</th><th className={th}>Degree</th><th className={th}>House</th></tr></thead>
+        <tbody>
+          <tr className="bg-[#fffaf0]"><td className={`${td} font-bold`}>Ascendant</td><td className={td}>{sign(1)}</td><td className={`${td} font-mono`}>{data.ascDeg ?? "—"}</td><td className={td}>1</td></tr>
+          {placed.map((p) => (
+            <tr key={p.key}>
+              <td className={`${td} font-bold`} style={{ color: p.color }}>{p.key}{p.retro ? " (R)" : ""}</td>
+              <td className={td}>{sign(p.house)}</td>
+              <td className={`${td} font-mono`}>{p.deg ?? "—"}</td>
+              <td className={td}>{p.house}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
