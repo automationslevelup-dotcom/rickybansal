@@ -137,6 +137,7 @@ export async function POST(req: Request) {
         rashi: RASHIS[p.rashi],
         house: houseRelNatal,
         degree: degStr(p.lon),
+        lon: p.lon,
         nakshatra: NAKSHATRAS[nakIdx],
         retrograde: retro,
         color: PLANET_COLORS[p.name] || "#2a1b0e",
