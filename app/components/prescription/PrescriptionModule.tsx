@@ -12,6 +12,7 @@ import { BirthChildKundali } from "./BirthChildKundali";
 import { VargaCharts, PDF_ALWAYS } from "./VargaCharts";
 import type { VargaCode } from "@/lib/varga";
 import { buildVargaChart } from "@/lib/vargaChart";
+import { AspectChart, AspectChips, AspectSummary, enName, type AspectChartData, type AspectPlanet } from "./AspectChart";
 
 /* ---------------- types ---------------- */
 type Rem = { id: string; planet: string; title: string; enabled?: boolean };
@@ -648,117 +649,246 @@ export function PrescriptionPad() {
     } catch { /* ignore geocode failure — server will fall back to Lucknow */ }
   };
 
-  const inp = "w-full rounded-lg border border-ink/20 bg-white px-3 py-2.5 text-base outline-none sm:py-2 sm:text-sm transition-colors focus:border-[#8a2020] focus:ring-2 focus:ring-[#8a2020]/15";
-  const lbl = "mb-1 block text-xs font-semibold text-ink/60";
-  const btn = "w-full rounded-lg px-3 py-3 text-sm font-bold shadow-sm transition-transform active:scale-[.98] sm:w-auto sm:px-4 sm:py-2 sm:hover:-translate-y-0.5";
+  /* ================= redesign: screen-only state + helpers (no effect on PDF/print/save) ================= */
+  type ChartView = "D1" | "D9" | "Gochar" | "Varshphal";
+  const [chartView, setChartView] = useState<ChartView>("D1");
+  const [aspectSel, setAspectSel] = useState<AspectPlanet | null>(null);
+  const [activeCat, setActiveCat] = useState("");
+  const [dashaOpen, setDashaOpen] = useState(false);
+
+  // close the Records drawer with Escape
+  useEffect(() => {
+    if (!sideOpen) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setSideOpen(false); };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [sideOpen]);
+
+  /** Chart data for the on-screen aspect chart, one entry per toggle. The PDF keeps using its own charts. */
+  const aspectViews = useMemo<Record<ChartView, AspectChartData | null>>(() => {
+    const k = kundali as { asc_rashi?: number; ascendant_lon?: number; planets?: KPlanet[] } | null;
+    const ok = !!k && Array.isArray(k.planets) && k.planets.length > 0 && typeof k.asc_rashi === "number";
+    const mine = (ps: { name: string; color?: string; house: number }[]) => ps.map((p) => ({ name: p.name, color: p.color, house: p.house }));
+    let d9: AspectChartData | null = null;
+    if (ok && typeof k!.ascendant_lon === "number") {
+      try {
+        const v = buildVargaChart({ ascendant_lon: k!.ascendant_lon, planets: k!.planets!.map((p) => ({ name: p.name, abbr: p.abbr, color: p.color, lon: p.lon })) }, "D9");
+        d9 = { ascSign: v.ascSign, planets: mine(v.planets) };
+      } catch { d9 = null; }
+    }
+    return {
+      D1: ok ? { ascSign: k!.asc_rashi!, planets: mine(k!.planets!) } : null,
+      D9: d9,
+      // transits are framed on the natal lagna (same as the existing Gochar image)
+      Gochar: ok && gocharPlanets?.length ? { ascSign: k!.asc_rashi!, planets: mine(gocharPlanets) } : null,
+      Varshphal: vp?.kundali?.planets?.length ? { ascSign: vp.kundali.asc_rashi, planets: mine(vp.kundali.planets) } : null,
+    };
+  }, [kundali, gocharPlanets, vp]);
+  const curView = aspectViews[chartView];
+  const viewTitle = chartView === "D1" ? "Lagna Kundli (D1)" : chartView === "D9" ? "Navamsha (D9)" : chartView === "Gochar" ? "Gochar (current transit)" : `Varshphal${vp ? ` ${vp.year} · Age ${vp.age}` : ""}`;
+  const viewEmpty = kundaliState === "loading"
+    ? "Generating…"
+    : chartView === "D1" || chartView === "D9"
+      ? "The kundli appears automatically once the birth details are filled."
+      : chartView === "Gochar" ? "The Gochar chart appears once the birth details are filled." : "The Varshphal chart appears once the birth details are filled.";
+
+  /* ---- Graha Upay: category tabs ⇄ `rows` (same Row shape as before; one tab = the row(s) with that planet key) ---- */
+  const catTabs = useMemo(() => {
+    const base: { key: string; title: string }[] = remedyCats.length
+      ? remedyCats.filter((c) => c.enabled !== false)
+      : [
+          ...PLANETS.map((p) => ({ key: p as string, title: p as string })),
+          { key: "Lagna", title: "Lagna" },
+          { key: MISC_REMEDY_CATEGORY, title: "Special" },
+        ];
+    const known = new Set(base.map((c) => c.key));
+    // a loaded record may use a category that is no longer in the list — still show it so nothing is hidden
+    const extra = rows.map((r) => r.planet).filter((p, i, a) => p && !known.has(p) && a.indexOf(p) === i).map((p) => ({ key: p, title: p }));
+    return [...base, ...extra];
+  }, [remedyCats, rows]);
+  const curCat = catTabs.some((c) => c.key === activeCat) ? activeCat : (catTabs[0]?.key ?? "");
+  const catTitle = (key: string) => catTabs.find((c) => c.key === key)?.title ?? key;
+  const catRowIdx = (cat: string) => rows.flatMap((r, i) => (r.planet === cat ? [i] : []));
+  const catSelectedCount = (cat: string) => new Set(rows.filter((r) => r.planet === cat).flatMap((r) => r.remedies)).size;
+  const totalSelected = rows.reduce((n, r) => n + (r.planet ? r.remedies.length : 0), 0);
+
+  /** Drop rows of this category that ended up completely empty (never touches rows that hold data). */
+  const pruneCat = (cat: string) =>
+    setRows((rs) => {
+      const out = rs.filter((r) => !(r.planet === cat && r.remedies.length === 0 && !r.notes.trim()));
+      return out.length ? out : [emptyRow()];
+    });
+  /** Add a row for `cat`, re-using an untouched blank row if there is one. */
+  const addCatRow = (rs: Row[], row: Row): Row[] => {
+    const blank = rs.findIndex((r) => !r.planet && r.remedies.length === 0 && !r.notes);
+    return blank >= 0 ? rs.map((r, i) => (i === blank ? row : r)) : [...rs, row];
+  };
+  const toggleCatRemedy = (cat: string, title: string) => {
+    const idxs = catRowIdx(cat);
+    const holders = idxs.filter((i) => rows[i].remedies.includes(title));
+    if (holders.length) { holders.forEach((i) => toggleRemedy(i, title)); pruneCat(cat); } // un-check everywhere (duplicate rows too)
+    else if (idxs.length) toggleRemedy(idxs[0], title);
+    else setRows((rs) => addCatRow(rs, { planet: cat, remedies: [title], notes: "", remedyCounts: {} }));
+  };
+  const setCatCount = (cat: string, title: string, count: string) => {
+    const holder = catRowIdx(cat).find((i) => rows[i].remedies.includes(title));
+    if (holder !== undefined) setRemedyCount(holder, title, count);
+  };
+  const setCatNote = (cat: string, idx: number, value: string) =>
+    idx >= 0 ? setRow(idx, { notes: value }) : setRows((rs) => addCatRow(rs, { planet: cat, remedies: [], notes: value, remedyCounts: {} }));
+
+  const genderLabel: Record<string, string> = { "पुरुष": "Male", "स्त्री": "Female", "अन्य": "Other" };
+
+  /* ---- shared look ---- */
+  const card = "rx-noprint rounded-2xl border border-[#8a2020]/10 bg-white p-4 shadow-sm sm:p-5";
+  const h2 = "text-xl font-extrabold text-[#8a2020]";
+  const inp = "w-full rounded-lg border border-[#8a2020]/15 bg-[#fffdf8] px-3 py-2.5 text-base outline-none transition-colors placeholder:text-ink/35 focus:border-[#8a2020] focus:ring-2 focus:ring-[#8a2020]/15 sm:py-2 sm:text-sm";
+  const lbl = "mb-1 block text-xs font-bold text-[#8a2020]";
+  const barBtn = "rounded-lg px-3 py-2 text-xs font-bold transition-colors disabled:opacity-60 sm:text-sm";
+  const ghost = `${barBtn} bg-white/10 text-white hover:bg-white/20`;
+  const gold = `${barBtn} bg-[#e8a92e] text-[#4a0d12] hover:bg-[#f0b742]`;
   const HistRow = (c: Consultation) => (
     <li key={c.id} className="flex items-center justify-between gap-2 py-2 text-xs">
       <span className="min-w-0"><b className="block truncate">{c.patientName}</b><span className="text-ink/50">{c.mobile} · {new Date(c.createdAt).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}</span></span>
-      <button onClick={() => load(c)} className="shrink-0 rounded-md bg-[#8a2020] px-2.5 py-1 font-semibold text-white">खोलें</button>
+      <button onClick={() => load(c)} className="shrink-0 rounded-md bg-[#8a2020] px-2.5 py-1 font-semibold text-white">Open</button>
     </li>
   );
 
+  /** Zoomed interactive chart (same data as the card). */
+  const zoomModal = (close: () => void) => (
+    <div className="rx-noprint fixed inset-0 z-[120] grid place-items-center bg-black/70 p-4" onClick={close}>
+      <div role="dialog" aria-modal="true" aria-label={viewTitle} className="relative max-h-[94vh] w-full max-w-[680px] overflow-y-auto rounded-2xl bg-white p-3 sm:p-5" onClick={(e) => e.stopPropagation()}>
+        <button onClick={close} aria-label="Close" className="absolute right-2 top-2 grid h-8 w-8 place-items-center rounded-full bg-ink/10 text-ink">✕</button>
+        <p className="mb-2 px-8 text-center text-xl font-extrabold text-[#8a2020]">{viewTitle}</p>
+        {curView && <AspectChart data={curView} selected={aspectSel} onSelect={setAspectSel} />}
+        <div className="mt-3"><AspectChips data={curView} selected={aspectSel} onSelect={setAspectSel} /></div>
+        <div className="mt-2"><AspectSummary data={curView} selected={aspectSel} /></div>
+      </div>
+    </div>
+  );
+
   return (
-    <div className="flex min-h-screen w-full flex-col overflow-x-hidden bg-[#f4eee3] print:bg-white">
+    <div className="flex min-h-screen w-full flex-col overflow-x-hidden bg-[#f6efe2] print:bg-white">
       <style>{`@media print { .rx-noprint { display:none !important; } .rx-print-footer { position:fixed; bottom:0; left:0; right:0; } }`}</style>
 
       {/* ===== PAGE HEADER (top) ===== */}
       <header className="rx-noprint bg-white shadow-md"><Letterhead L={L} /></header>
 
-      {/* ===== MENU: Prescription / Kundali Milan / Birth Kundali ===== */}
-      <nav className="rx-noprint mx-auto flex w-full max-w-[1120px] gap-2 overflow-x-auto px-3 pt-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-        {([
-          ["rx", "📝 प्रिस्क्रिप्शन"],
-          ["milan", "💞 कुंडली मिलान"],
-          ["birth", "👶 जन्म कुंडली (बाल)"],
-        ] as ["rx" | "milan" | "birth", string][]).map(([key, label]) => (
-          <button
-            key={key}
-            onClick={() => setView(key)}
-            className={`shrink-0 whitespace-nowrap rounded-lg px-4 py-2.5 text-sm font-bold shadow-sm transition-colors ${view === key ? "bg-[#8a2020] text-white" : "border border-ink/20 bg-white text-ink/70 hover:border-[#8a2020]/50 hover:text-[#8a2020]"}`}
-          >{label}</button>
-        ))}
-        <a href="/prescription-pad/astro" className="shrink-0 whitespace-nowrap rounded-lg border border-ink/20 bg-white px-4 py-2.5 text-sm font-bold text-ink/70 shadow-sm transition-colors hover:border-[#8a2020]/50 hover:text-[#8a2020]">🔭 Advanced Astro</a>
-      </nav>
+      {/* ===== MENU + ACTIONS ===== */}
+      <div className="rx-noprint bg-[#5f0a14] shadow-md">
+        <div className="mx-auto flex w-full max-w-[1400px] flex-wrap items-center gap-x-4 gap-y-2 px-3 py-2.5">
+          <nav className="flex min-w-0 max-w-full gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" aria-label="Sections">
+            {([
+              ["rx", "Prescription"],
+              ["milan", "Kundali Milan"],
+              ["birth", "Child Birth Kundali"],
+            ] as ["rx" | "milan" | "birth", string][]).map(([key, label]) => (
+              <button
+                key={key}
+                onClick={() => setView(key)}
+                aria-current={view === key ? "page" : undefined}
+                className={`shrink-0 whitespace-nowrap rounded-full px-4 py-2 text-sm font-bold transition-colors ${view === key ? "bg-[#fbe9c0] text-[#5f0a14]" : "text-white/85 hover:bg-white/10"}`}
+              >{label}</button>
+            ))}
+            <a href="/prescription-pad/astro" className="shrink-0 whitespace-nowrap rounded-full px-4 py-2 text-sm font-bold text-white/85 transition-colors hover:bg-white/10">Advanced Astro</a>
+          </nav>
+
+          {view === "rx" && (
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 lg:ml-auto">
+              <button onClick={() => setSideOpen(true)} className={ghost} aria-haspopup="dialog">🔍 Records · Today ({today.length})</button>
+              <button onClick={downloadDigitalPdf} disabled={pdfBusy !== null} className={gold}>{pdfBusy === "digital" ? "Preparing…" : "⬇ Save PDF"}</button>
+              <button onClick={openPrintPdf} disabled={pdfBusy !== null} className={ghost}>{pdfBusy === "print" ? "Preparing…" : "🖨 Print"}</button>
+              <button onClick={shareWhatsApp} className={ghost}>💬 WhatsApp</button>
+              <button onClick={shareEmail} className={ghost}>✉ Email</button>
+              <button onClick={save} disabled={saving} className={gold}>{saving ? "Saving…" : "💾 Save"}</button>
+              <button onClick={resetAll} className={ghost}>＋ New</button>
+              {savedId && <span className="text-xs font-semibold text-emerald-300 sm:text-sm">✓ Saved</span>}
+            </div>
+          )}
+        </div>
+      </div>
 
       {view === "milan" && <KundaliMilan onBack={() => setView("rx")} />}
       {view === "birth" && <BirthChildKundali onBack={() => setView("rx")} />}
 
       {view === "rx" && (<>
-      {/* ===== controls ===== */}
-      <div className="rx-noprint mx-auto grid w-full max-w-[1120px] grid-cols-2 gap-2 px-3 pt-4 sm:flex sm:flex-wrap sm:items-center">
-        <button onClick={downloadDigitalPdf} disabled={pdfBusy !== null} className={`${btn} bg-[#6d1414] text-white disabled:opacity-60`}>{pdfBusy === "digital" ? "बन रहा है…" : "📄 PDF सेव करें"}</button>
-        <button onClick={openPrintPdf} disabled={pdfBusy !== null} className={`${btn} bg-[#3a3a3a] text-white disabled:opacity-60`}>{pdfBusy === "print" ? "बन रहा है…" : "🖨️ प्रिंट"}</button>
-        <button onClick={shareWhatsApp} className={`${btn} bg-emerald-600 text-white`}>💬 WhatsApp</button>
-        <button onClick={shareEmail} className={`${btn} bg-sky-700 text-white`}>📧 ईमेल</button>
-        <button onClick={save} disabled={saving} className={`${btn} bg-amber-600 text-white disabled:opacity-60`}>{saving ? "सेव हो रहा…" : "💾 सेव करें"}</button>
-        <button onClick={resetAll} className={`${btn} border border-ink/25 bg-white text-ink`}>＋ नया</button>
-        {savedId && <span className="col-span-2 text-center text-sm font-semibold text-emerald-700 sm:col-span-1 sm:text-left">✅ सेव हो गया</span>}
-      </div>
-
-      {/* ===== body: sidebar + pad ===== */}
-      <div className="mx-auto flex w-full max-w-[1120px] flex-1 flex-col gap-4 px-3 py-4 lg:flex-row">
-        {/* mobile: one tap opens search / today / old records */}
-        <button type="button" onClick={() => setSideOpen((v) => !v)} className="rx-noprint w-full rounded-xl border border-[#8a2020]/30 bg-white px-4 py-3 text-sm font-bold text-[#8a2020] shadow-sm lg:hidden">
-          {sideOpen ? "✕ बंद करें" : `🔎 खोजें · आज के परामर्श (${today.length}) · पुराने रिकॉर्ड`}
-        </button>
-        {/* sidebar */}
-        <aside className={`rx-noprint w-full shrink-0 space-y-4 lg:block lg:w-64 ${sideOpen ? "block" : "hidden"}`}>
-          <div className="rounded-xl border border-ink/10 bg-white p-3 shadow-sm">
-            <p className="mb-2 text-sm font-bold text-[#8a2020]">🔎 नाम या मोबाइल से खोजें</p>
-            <div className="flex gap-2">
-              <input value={searchQ} onChange={(e) => setSearchQ(e.target.value)} onKeyDown={(e) => e.key === "Enter" && search()} placeholder="नाम / मोबाइल…" className="w-full rounded-lg border border-ink/20 px-2.5 py-1.5 text-sm" />
-              <button onClick={() => search()} className="rounded-lg bg-[#8a2020] px-3 text-sm font-semibold text-white">खोजें</button>
+      {/* ===== RECORDS DRAWER (replaces the old fixed sidebar) ===== */}
+      {sideOpen && (
+        <div className="rx-noprint fixed inset-0 z-[100]" role="presentation">
+          <div className="absolute inset-0 bg-black/50" onClick={() => setSideOpen(false)} />
+          <aside role="dialog" aria-modal="true" aria-label="Records" className="absolute right-0 top-0 flex h-full w-full max-w-[420px] flex-col bg-[#f6efe2] shadow-2xl">
+            <div className="flex items-center justify-between bg-[#5f0a14] px-4 py-3 text-white">
+              <p className="text-base font-extrabold">Records</p>
+              <button onClick={() => setSideOpen(false)} aria-label="Close records" className="grid h-8 w-8 place-items-center rounded-full bg-white/15 hover:bg-white/25">✕</button>
             </div>
-            {results && (
-              <ul className="mt-2 max-h-56 divide-y divide-ink/10 overflow-y-auto">
-                {results.length === 0 ? <li className="py-2 text-xs text-ink/50">कुछ नहीं मिला।</li> : results.map(HistRow)}
-              </ul>
-            )}
-          </div>
-          <div className="rounded-xl border border-ink/10 bg-white p-3 shadow-sm">
-            <p className="mb-2 text-sm font-bold text-[#8a2020]">📅 आज के परामर्श ({today.length})</p>
-            {today.length === 0 ? <p className="text-xs text-ink/50">आज कोई परामर्श नहीं।</p> : (
-              <ul className="max-h-[40vh] divide-y divide-ink/10 overflow-y-auto">{today.map(HistRow)}</ul>
-            )}
-          </div>
-          <div className="rounded-xl border border-ink/10 bg-white p-3 shadow-sm">
-            <p className="mb-2 text-sm font-bold text-[#8a2020]">📋 पुराने रिकॉर्ड — तारीख चुनें</p>
-            <input type="date" value={recDate} onChange={(e) => loadByDate(e.target.value)} className="w-full rounded-lg border border-ink/20 px-2.5 py-1.5 text-sm" />
-            {dateRecs && (
-              <>
-                <p className="mt-2 text-xs font-semibold text-ink/60">{recDate && fmtDMY(recDate)} — {dateRecs.length} परामर्श</p>
-                {dateRecs.length === 0 ? (
-                  <p className="mt-1 text-xs text-ink/50">इस तारीख को कोई रिकॉर्ड नहीं।</p>
-                ) : (
-                  <ul className="mt-1 max-h-[50vh] divide-y divide-ink/10 overflow-y-auto">
-                    {dateRecs.map((c) => (
-                      <li key={c.id} className="flex items-center justify-between gap-2 py-2 text-xs">
-                        <span className="min-w-0"><b className="block truncate">{c.patientName}</b><span className="text-ink/50">{c.mobile} · {new Date(c.createdAt).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}</span></span>
-                        <span className="flex shrink-0 gap-1">
-                          <button onClick={() => load(c)} className="rounded-md bg-[#8a2020] px-2 py-1 font-semibold text-white">खोलें</button>
-                          <button onClick={() => deleteRec(c.id)} title="हटाएं" className="rounded-md bg-rose-600 px-2 py-1 font-semibold text-white">🗑</button>
-                        </span>
-                      </li>
-                    ))}
+            <div className="flex-1 space-y-4 overflow-y-auto p-3">
+              <div className="rounded-xl border border-ink/10 bg-white p-3 shadow-sm">
+                <p className="mb-2 text-sm font-bold text-[#8a2020]">🔎 Search by name or mobile</p>
+                <div className="flex gap-2">
+                  <input value={searchQ} onChange={(e) => setSearchQ(e.target.value)} onKeyDown={(e) => e.key === "Enter" && search()} placeholder="Name / mobile…" className="w-full rounded-lg border border-ink/20 px-2.5 py-1.5 text-sm" />
+                  <button onClick={() => search()} className="rounded-lg bg-[#8a2020] px-3 text-sm font-semibold text-white">Search</button>
+                </div>
+                {results && (
+                  <ul className="mt-2 max-h-56 divide-y divide-ink/10 overflow-y-auto">
+                    {results.length === 0 ? <li className="py-2 text-xs text-ink/50">Nothing found.</li> : results.map(HistRow)}
                   </ul>
                 )}
-              </>
-            )}
-          </div>
-        </aside>
+              </div>
+              <div className="rounded-xl border border-ink/10 bg-white p-3 shadow-sm">
+                <p className="mb-2 text-sm font-bold text-[#8a2020]">📅 Today&apos;s consultations ({today.length})</p>
+                {today.length === 0 ? <p className="text-xs text-ink/50">No consultations today.</p> : (
+                  <ul className="max-h-[40vh] divide-y divide-ink/10 overflow-y-auto">{today.map(HistRow)}</ul>
+                )}
+              </div>
+              <div className="rounded-xl border border-ink/10 bg-white p-3 shadow-sm">
+                <p className="mb-2 text-sm font-bold text-[#8a2020]">📋 Older records — pick a date</p>
+                <input type="date" value={recDate} onChange={(e) => loadByDate(e.target.value)} className="w-full rounded-lg border border-ink/20 px-2.5 py-1.5 text-sm" />
+                {dateRecs && (
+                  <>
+                    <p className="mt-2 text-xs font-semibold text-ink/60">{recDate && fmtDMY(recDate)} — {dateRecs.length} consultation{dateRecs.length === 1 ? "" : "s"}</p>
+                    {dateRecs.length === 0 ? (
+                      <p className="mt-1 text-xs text-ink/50">No records on this date.</p>
+                    ) : (
+                      <ul className="mt-1 max-h-[50vh] divide-y divide-ink/10 overflow-y-auto">
+                        {dateRecs.map((c) => (
+                          <li key={c.id} className="flex items-center justify-between gap-2 py-2 text-xs">
+                            <span className="min-w-0"><b className="block truncate">{c.patientName}</b><span className="text-ink/50">{c.mobile} · {new Date(c.createdAt).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}</span></span>
+                            <span className="flex shrink-0 gap-1">
+                              <button onClick={() => load(c)} className="rounded-md bg-[#8a2020] px-2 py-1 font-semibold text-white">Open</button>
+                              <button onClick={() => deleteRec(c.id)} title="Delete" aria-label={`Delete record of ${c.patientName}`} className="rounded-md bg-rose-600 px-2 py-1 font-semibold text-white">🗑</button>
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          </aside>
+        </div>
+      )}
 
-        {/* pad */}
-        <div className="min-w-0 flex-1 rounded-2xl border border-ink/10 bg-white p-3 shadow-sm sm:p-6">
-          {/* client + auto */}
-          <div className="grid grid-cols-1 gap-3 min-[460px]:grid-cols-2 sm:grid-cols-3">
-            <div><label className={lbl}>ग्राहक का नाम</label><input className={inp} value={patientName} onChange={(e) => setPatientName(e.target.value)} /></div>
-            <div><label className={lbl}>मोबाइल नंबर <span className="font-normal text-ink/40">(वैकल्पिक)</span></label><input className={inp} value={mobile} onChange={(e) => setMobile(e.target.value)} /></div>
-            <div><label className={lbl}>लिंग</label><select className={inp} value={gender} onChange={(e) => setGender(e.target.value)}><option value="">—</option><option>पुरुष</option><option>स्त्री</option><option>अन्य</option></select></div>
-            <div><label className={lbl}>जन्म तिथि</label><input type="text" inputMode="numeric" placeholder="DD/MM/YYYY" maxLength={10} className={inp} value={dobText} onChange={(e) => onDobChange(e.target.value)} /></div>
-            <div><label className={lbl}>जन्म समय</label><input type="time" className={inp} value={tob} onChange={(e) => setTob(e.target.value)} /></div>
+      <main className="mx-auto w-full max-w-[1400px] flex-1 space-y-4 px-3 py-4">
+        {/* ===== CLIENT CARD (full width) ===== */}
+        <section className={card} aria-label="Client details">
+          <div className="grid grid-cols-1 gap-3 min-[460px]:grid-cols-2 lg:grid-cols-[1.5fr_1.3fr_.8fr_1fr_.8fr_1.2fr]">
+            <div><label className={lbl}>Client name</label><input className={inp} value={patientName} onChange={(e) => setPatientName(e.target.value)} /></div>
+            <div><label className={lbl}>Mobile <span className="font-normal text-ink/45">(optional)</span></label><input className={inp} value={mobile} onChange={(e) => setMobile(e.target.value)} /></div>
             <div>
-              <label className={lbl}>जन्म स्थान</label>
+              <label className={lbl}>Gender</label>
+              <select className={inp} value={gender} onChange={(e) => setGender(e.target.value)}>
+                <option value="">—</option>
+                <option value="पुरुष">Male</option>
+                <option value="स्त्री">Female</option>
+                <option value="अन्य">Other</option>
+                {gender && !genderLabel[gender] && <option value={gender}>{gender}</option>}
+              </select>
+            </div>
+            <div><label className={lbl}>Date of birth</label><input type="text" inputMode="numeric" placeholder="DD/MM/YYYY" maxLength={10} className={inp} value={dobText} onChange={(e) => onDobChange(e.target.value)} /></div>
+            <div><label className={lbl}>Time of birth</label><input type="time" className={inp} value={tob} onChange={(e) => setTob(e.target.value)} /></div>
+            <div>
+              <label className={lbl}>Birth place</label>
               <input
                 list="rx-cities"
                 className={inp}
@@ -769,376 +899,422 @@ export function PrescriptionPad() {
               <datalist id="rx-cities">{CITIES.map((c) => <option key={c.name} value={c.name} />)}</datalist>
             </div>
           </div>
-          <p className="mt-2 text-[11px] text-ink/50">दिनांक: {fmtDMY(ymdLocal(now))} · समय: {String(now.getHours()).padStart(2,"0")}:{String(now.getMinutes()).padStart(2,"0")}</p>
+          <p suppressHydrationWarning className="mt-2 text-xs text-ink/50">Date: {fmtDMY(ymdLocal(now))} · Time: {String(now.getHours()).padStart(2, "0")}:{String(now.getMinutes()).padStart(2, "0")}</p>
+        </section>
 
-          {/* ══ KUNDALI + GOCHAR side by side, then chart selector, then dasha fields ══ */}
-
-          {/* Row 1: Lagna (left) + Gochar (right) — always visible once chart loads */}
-          <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
-            {/* Lagna D1 */}
-            <div>
-              <p className="mb-1.5 font-serif text-base font-bold text-[#a01414]">{L("heading_kundali", "लग्न कुण्डली")} (D1)</p>
-              <div
-                onClick={() => chart && setZoom(true)}
-                className={`grid aspect-square w-full place-items-center rounded-xl border-2 border-[#a01414]/70 bg-[#fffdf8] p-2 ${chart ? "cursor-zoom-in" : ""}`}
-              >
-                {kundaliState === "loading"
-                  ? <span className="text-sm text-ink/50">बन रही है…</span>
-                  : chart
-                  ? <img src={chart} alt="लग्न कुण्डली" className="h-full w-full object-contain" />
-                  : <span className="px-3 text-center text-xs text-ink/40">जन्म विवरण भरते ही कुण्डली अपने आप बनेगी।</span>}
-              </div>
-              {chart && <p className="rx-noprint mt-1 text-center text-[10px] text-ink/40">🔍 बड़ा देखने के लिए क्लिक करें</p>}
-            </div>
-
-            {/* Gochar — always right of Lagna */}
-            <div>
-              <p className="mb-1.5 font-serif text-base font-bold text-[#1a5276]">गोचर (वर्तमान)</p>
-              <div
-                onClick={() => gochar && setGocharZoom(true)}
-                className={`grid aspect-square w-full place-items-center rounded-xl border-2 border-[#1a5276]/60 bg-[#f0f7ff] p-2 ${gochar ? "cursor-zoom-in" : ""}`}
-              >
-                {kundaliState === "loading"
-                  ? <span className="text-sm text-ink/50">बन रही है…</span>
-                  : gochar
-                  ? <img src={gochar} alt="गोचर कुण्डली" className="h-full w-full object-contain" />
-                  : <span className="px-3 text-center text-xs text-ink/40">जन्म विवरण भरते ही गोचर अपने आप बनेगा।</span>}
-              </div>
-              {gochar && <p className="rx-noprint mt-1 text-center text-[10px] text-ink/40">🔍 बड़ा देखने के लिए क्लिक करें</p>}
-            </div>
-          </div>
-
-          {/* Row 2: Charts section — all 16 Shodashavarga (D9 is one of them); tick to include in the PDF report */}
-          {chart && <VargaCharts kundali={kundali} included={pdfVargas} onIncludedChange={setPdfVargas} />}
-
-          {/* Varshphal chart — which age goes into the PDF report (prefilled with the current age) */}
-          {chart && (
-            <div className="mt-3 flex flex-wrap items-end gap-3 rounded-lg border border-[#c8902c]/40 bg-[#fffaf0] p-3">
-              <div>
-                <label className="mb-0.5 block text-[11px] font-bold text-[#a01414]">वर्षफल कुण्डली — कौन सी आयु की जोड़नी है</label>
-                <input
-                  type="number" min={1} max={120} inputMode="numeric" className={`${inp} w-28`} value={vpAge}
-                  onChange={(e) => { vpManual.current = true; setVpAge(e.target.value); }}
-                />
-              </div>
-              <button type="button" className="rounded-md border border-[#a01414]/40 px-3 py-1.5 text-[11px] font-bold text-[#a01414]"
-                onClick={() => { if (vpCur) { vpManual.current = true; setVpAge(vpCur); } }}>
-                वर्तमान आयु
-              </button>
-              <p className="text-[11px] text-ink/60">
-                {vp ? `PDF में: वर्षफल ${vp.year} · आयु ${vp.age} · सूर्य वापसी ${vp.date}` : "जन्म विवरण भरने पर वर्षफल चार्ट बनेगा"}
-              </p>
-            </div>
-          )}
-
-          {/* Row 3: Dasha fields (editable) */}
-          <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            {([
-              ["mahadasha", L("label_mahadasha", "महादशा"), mahadasha, setMahadasha],
-              ["antardasha", L("label_antardasha", "अन्तर्दशा"), antardasha, setAntardasha],
-              ["pratyantar", L("label_pratyantar", "प्र० दशा"), pratyantar, setPratyantar],
-              ["dosha", L("label_dosha", "दोष"), dosha, setDosha],
-              ["yog", L("label_yog", "योग"), yog, setYog],
-            ] as [string, string, string, (v: string) => void][]).map(([key, label, val, set]) => (
-              <div key={key}>
-                <label className="mb-0.5 block text-[11px] font-bold text-[#a01414]">{label}</label>
-                <input className={inp} value={val} onChange={(e) => { markDasha(key); set(e.target.value); }} />
-              </div>
-            ))}
-          </div>
-
-          {/* ── Full Vimshottari Dasha Tree ── */}
-          {fullDasha && (
-            <div className="rx-noprint mt-5 overflow-hidden rounded-2xl border border-ink/10 bg-white shadow-sm">
-              {/* Header */}
-              <div className="flex items-center justify-between bg-gradient-to-r from-[#6d1414] to-[#a01414] px-4 py-3">
-                <p className="font-serif text-base font-bold text-white">विम्शोत्तरी दशा</p>
-                <div className="flex gap-2 text-[10px]">
-                  <span className="rounded-full bg-amber-400 px-2 py-0.5 font-bold text-white">वर्तमान</span>
-                  <span className="rounded-full bg-white/30 px-2 py-0.5 text-white">भूत</span>
-                  <span className="rounded-full bg-blue-400 px-2 py-0.5 font-bold text-white">भविष्य</span>
+        <div className="grid gap-4 lg:grid-cols-2 lg:items-start">
+          {/* ================= LEFT COLUMN ================= */}
+          <div className="min-w-0 space-y-4">
+            {/* ---- Kundli ---- */}
+            <section className={card} aria-labelledby="kundli-heading">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <h2 id="kundli-heading" className={h2}>Kundli</h2>
+                <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Chart type">
+                  {([["D1", "D1 Lagna"], ["D9", "D9"], ["Gochar", "Gochar"], ["Varshphal", "Varshphal"]] as [ChartView, string][]).map(([k, label]) => (
+                    <button
+                      key={k}
+                      role="tab"
+                      aria-selected={chartView === k}
+                      onClick={() => setChartView(k)}
+                      className={`rounded-full border px-3.5 py-1.5 text-sm font-bold transition-colors ${chartView === k ? "border-[#6d1414] bg-[#6d1414] text-white" : "border-[#c8902c]/50 bg-white text-[#8a2020] hover:bg-[#fdf3d6]"}`}
+                    >{label}</button>
+                  ))}
+                  <button
+                    onClick={() => (chartView === "Gochar" ? setGocharZoom(true) : setZoom(true))}
+                    disabled={!curView}
+                    className="rounded-full border border-[#c8902c]/50 bg-white px-3.5 py-1.5 text-sm font-bold text-[#8a2020] hover:bg-[#fdf3d6] disabled:opacity-40"
+                  >⤢ Zoom</button>
                 </div>
               </div>
+              <p className="mb-2 text-xs text-ink/55">{viewTitle}</p>
+              <div className="mx-auto w-full max-w-[560px] rounded-xl border-2 border-[#7a1020]/20 bg-[#fffbf2] p-1.5 sm:p-2">
+                {curView
+                  ? <AspectChart data={curView} selected={aspectSel} onSelect={setAspectSel} />
+                  : <div className="grid aspect-square w-full place-items-center px-4 text-center text-sm text-ink/45">{viewEmpty}</div>}
+              </div>
+              <div className="mt-3"><AspectChips data={curView} selected={aspectSel} onSelect={setAspectSel} /></div>
+              <div className="mt-3"><AspectSummary data={curView} selected={aspectSel} /></div>
+            </section>
 
-              <div className="divide-y divide-ink/8">
-                {fullDasha.map((maha) => {
-                  const mahaKey = maha.lord;
-                  const isExpanded = !!expandedMaha[mahaKey];
+            {/* ---- Charts to print in PDF (+ Varshphal age) ---- */}
+            <VargaCharts
+              kundali={kundali}
+              included={pdfVargas}
+              onIncludedChange={setPdfVargas}
+              footer={
+                <div className="mt-4 flex flex-wrap items-end gap-3">
+                  <div>
+                    <label className={lbl} htmlFor="vp-age">Varshphal age for PDF</label>
+                    <input
+                      id="vp-age"
+                      type="number" min={1} max={120} inputMode="numeric" className={`${inp} w-28`} value={vpAge}
+                      onChange={(e) => { vpManual.current = true; setVpAge(e.target.value); }}
+                    />
+                  </div>
+                  <button type="button" className="rounded-lg border border-[#8a2020]/40 px-3.5 py-2 text-sm font-bold text-[#8a2020] hover:bg-[#fdf3d6]"
+                    onClick={() => { if (vpCur) { vpManual.current = true; setVpAge(vpCur); } }}>
+                    Current age
+                  </button>
+                  <p className="pb-2 text-xs text-ink/60">
+                    {vp ? `In PDF: Varshphal ${vp.year} · Age ${vp.age} · Solar return ${vp.date}` : "The Varshphal chart is created once the birth details are filled."}
+                  </p>
+                </div>
+              }
+            />
 
-                  const isCurr = maha.status === "current";
-                  const isPast = maha.status === "past";
-                  const isFut  = maha.status === "future";
+            {/* ---- Dasha · Dosha · Yog ---- */}
+            <section className={card} aria-labelledby="dasha-heading">
+              <div className="mb-3 flex items-baseline justify-between gap-2">
+                <h2 id="dasha-heading" className={h2}>Dasha · Dosha · Yog</h2>
+                <span className="shrink-0 text-xs text-ink/50">auto-filled, editable</span>
+              </div>
+              <div className="grid grid-cols-1 gap-3 min-[460px]:grid-cols-3">
+                {([
+                  ["mahadasha", "Mahadasha", mahadasha, setMahadasha],
+                  ["antardasha", "Antardasha", antardasha, setAntardasha],
+                  ["pratyantar", "Pratyantar", pratyantar, setPratyantar],
+                ] as [string, string, string, (v: string) => void][]).map(([key, label, val, set]) => (
+                  <div key={key}>
+                    <label className={lbl}>{label}</label>
+                    <input className={inp} value={val} onChange={(e) => { markDasha(key); set(e.target.value); }} />
+                  </div>
+                ))}
+              </div>
+              <div className="mt-3 grid grid-cols-1 gap-3 min-[460px]:grid-cols-2">
+                {([
+                  ["dosha", "Dosha", dosha, setDosha],
+                  ["yog", "Yog", yog, setYog],
+                ] as [string, string, string, (v: string) => void][]).map(([key, label, val, set]) => (
+                  <div key={key}>
+                    <label className={lbl}>{label}</label>
+                    <input className={inp} value={val} onChange={(e) => { markDasha(key); set(e.target.value); }} />
+                  </div>
+                ))}
+              </div>
 
-                  const rowBg   = isCurr ? "bg-amber-50"  : isPast ? "bg-white" : "bg-blue-50/40";
-                  const dotColor= isCurr ? "bg-amber-500" : isPast ? "bg-ink/25" : "bg-blue-400";
-                  const titleCl = isCurr ? "text-amber-800 font-extrabold" : isPast ? "text-ink/45 font-semibold" : "text-blue-700 font-bold";
+              <button
+                type="button"
+                onClick={() => setDashaOpen((v) => !v)}
+                aria-expanded={dashaOpen}
+                disabled={!fullDasha}
+                title={fullDasha ? undefined : "Available once the birth details are filled"}
+                className="mt-4 rounded-lg border border-[#8a2020]/40 px-3.5 py-2 text-sm font-bold text-[#8a2020] hover:bg-[#fdf3d6] disabled:opacity-50"
+              >{dashaOpen ? "▾" : "▸"} Full Vimshottari Dasha</button>
 
-                  return (
-                    <div key={mahaKey} className={rowBg}>
-                      {/* Mahadasha row */}
-                      <button
-                        type="button"
-                        className="flex w-full items-center gap-3 px-4 py-3 text-left active:bg-ink/5"
-                        onClick={() => setExpandedMaha((p) => ({ ...p, [mahaKey]: !p[mahaKey] }))}
-                      >
-                        {/* colour dot */}
-                        <span className={`mt-0.5 h-2.5 w-2.5 shrink-0 rounded-full ${dotColor}`} />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className={`text-sm ${titleCl}`}>{maha.lord} महादशा</span>
-                            {isCurr && <span className="rounded-full bg-amber-500 px-2 py-0.5 text-[9px] font-bold text-white">● अभी</span>}
-                            {isFut  && <span className="rounded-full bg-blue-400/20 px-2 py-0.5 text-[9px] font-semibold text-blue-600">आगामी</span>}
-                          </div>
-                          <p className="mt-0.5 text-[11px] text-ink/45">{fmtDate(maha.start)} → {fmtDate(maha.end)}</p>
-                        </div>
-                        <span className={`shrink-0 text-[13px] transition-transform ${isExpanded ? "rotate-90" : ""} text-ink/40`}>▶</span>
-                      </button>
-
-                      {/* Antardashas */}
-                      {isExpanded && (
-                        <div className="border-t border-ink/8 bg-white/60 pb-1">
-                          {maha.antars.map((antar) => {
-                            const antarKey = `${mahaKey}-${antar.lord}`;
-                            const antarExpanded = !!expandedAntar[antarKey];
-                            const aCurr = antar.isCurrent;
-                            return (
-                              <div key={antar.lord} className={`mx-3 my-1 overflow-hidden rounded-lg border ${aCurr ? "border-amber-300 bg-amber-50" : "border-ink/8 bg-white"}`}>
-                                <button
-                                  type="button"
-                                  className="flex w-full items-center gap-2 px-3 py-2 text-left"
-                                  onClick={() => setExpandedAntar((p) => ({ ...p, [antarKey]: !p[antarKey] }))}
-                                >
-                                  <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${aCurr ? "bg-amber-500" : "bg-ink/20"}`} />
-                                  <div className="min-w-0 flex-1">
-                                    <div className="flex flex-wrap items-center gap-1">
-                                      <span className={`text-[12px] font-semibold ${aCurr ? "text-amber-800" : "text-ink/65"}`}>{antar.lord} अन्तर्दशा</span>
-                                      {aCurr && <span className="rounded bg-amber-500 px-1.5 py-px text-[9px] font-bold text-white">चल रही</span>}
-                                    </div>
-                                    <p className="text-[10px] text-ink/40">{fmtDate(antar.start)} → {fmtDate(antar.end)}</p>
-                                  </div>
-                                  <span className={`shrink-0 text-[11px] transition-transform ${antarExpanded ? "rotate-90" : ""} text-ink/30`}>▶</span>
-                                </button>
-
-                                {/* Pratyantardashas */}
-                                {antarExpanded && (
-                                  <div className="border-t border-ink/8 px-3 pb-2 pt-1">
-                                    {antar.pratyantars.map((prat) => (
-                                      <div
-                                        key={prat.lord}
-                                        className={`flex items-center justify-between rounded-md px-2.5 py-1.5 text-[11px] ${
-                                          prat.isCurrent
-                                            ? "my-0.5 bg-amber-100 font-bold text-amber-900 ring-1 ring-amber-400/50"
-                                            : "text-ink/55"
-                                        }`}
-                                      >
-                                        <div className="flex items-center gap-1.5">
-                                          {prat.isCurrent && <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />}
-                                          <span>{prat.lord} प्र०दशा</span>
-                                          {prat.isCurrent && <span className="rounded bg-amber-500 px-1 py-px text-[8px] font-bold text-white">अभी</span>}
-                                        </div>
-                                        <span className="text-[10px] text-ink/35">{fmtDate(prat.start)} → {fmtDate(prat.end)}</span>
-                                      </div>
-                                    ))}
-                                  </div>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
+              {/* ── Full Vimshottari Dasha tree: Maha > Antar > Pratyantar ── */}
+              {fullDasha && dashaOpen && (
+                <div className="mt-3 overflow-hidden rounded-2xl border border-ink/10 bg-white shadow-sm">
+                  <div className="flex items-center justify-between bg-gradient-to-r from-[#6d1414] to-[#a01414] px-4 py-3">
+                    <p className="text-base font-bold text-white">Vimshottari Dasha</p>
+                    <div className="flex gap-2 text-[10px]">
+                      <span className="rounded-full bg-amber-400 px-2 py-0.5 font-bold text-white">Current</span>
+                      <span className="rounded-full bg-white/30 px-2 py-0.5 text-white">Past</span>
+                      <span className="rounded-full bg-blue-400 px-2 py-0.5 font-bold text-white">Future</span>
                     </div>
+                  </div>
+
+                  <div className="divide-y divide-ink/10">
+                    {fullDasha.map((maha) => {
+                      const mahaKey = maha.lord;
+                      const isExpanded = !!expandedMaha[mahaKey];
+                      const isCurr = maha.status === "current";
+                      const isPast = maha.status === "past";
+                      const isFut = maha.status === "future";
+                      const rowBg = isCurr ? "bg-amber-50" : isPast ? "bg-white" : "bg-blue-50/40";
+                      const dotColor = isCurr ? "bg-amber-500" : isPast ? "bg-ink/25" : "bg-blue-400";
+                      const titleCl = isCurr ? "text-amber-800 font-extrabold" : isPast ? "text-ink/45 font-semibold" : "text-blue-700 font-bold";
+
+                      return (
+                        <div key={mahaKey} className={rowBg}>
+                          <button
+                            type="button"
+                            aria-expanded={isExpanded}
+                            className="flex w-full items-center gap-3 px-4 py-3 text-left active:bg-ink/5"
+                            onClick={() => setExpandedMaha((p) => ({ ...p, [mahaKey]: !p[mahaKey] }))}
+                          >
+                            <span className={`mt-0.5 h-2.5 w-2.5 shrink-0 rounded-full ${dotColor}`} />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className={`text-sm ${titleCl}`}>{enName(maha.lord)} Mahadasha</span>
+                                {isCurr && <span className="rounded-full bg-amber-500 px-2 py-0.5 text-[9px] font-bold text-white">● Now</span>}
+                                {isFut && <span className="rounded-full bg-blue-400/20 px-2 py-0.5 text-[9px] font-semibold text-blue-600">Upcoming</span>}
+                              </div>
+                              <p className="mt-0.5 text-[11px] text-ink/45">{fmtDate(maha.start)} → {fmtDate(maha.end)}</p>
+                            </div>
+                            <span className={`shrink-0 text-[13px] transition-transform ${isExpanded ? "rotate-90" : ""} text-ink/40`}>▶</span>
+                          </button>
+
+                          {isExpanded && (
+                            <div className="border-t border-ink/10 bg-white/60 pb-1">
+                              {maha.antars.map((antar) => {
+                                const antarKey = `${mahaKey}-${antar.lord}`;
+                                const antarExpanded = !!expandedAntar[antarKey];
+                                const aCurr = antar.isCurrent;
+                                return (
+                                  <div key={antar.lord} className={`mx-3 my-1 overflow-hidden rounded-lg border ${aCurr ? "border-amber-300 bg-amber-50" : "border-ink/10 bg-white"}`}>
+                                    <button
+                                      type="button"
+                                      aria-expanded={antarExpanded}
+                                      className="flex w-full items-center gap-2 px-3 py-2 text-left"
+                                      onClick={() => setExpandedAntar((p) => ({ ...p, [antarKey]: !p[antarKey] }))}
+                                    >
+                                      <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${aCurr ? "bg-amber-500" : "bg-ink/20"}`} />
+                                      <div className="min-w-0 flex-1">
+                                        <div className="flex flex-wrap items-center gap-1">
+                                          <span className={`text-[12px] font-semibold ${aCurr ? "text-amber-800" : "text-ink/65"}`}>{enName(antar.lord)} Antardasha</span>
+                                          {aCurr && <span className="rounded bg-amber-500 px-1.5 py-px text-[9px] font-bold text-white">Running</span>}
+                                        </div>
+                                        <p className="text-[10px] text-ink/40">{fmtDate(antar.start)} → {fmtDate(antar.end)}</p>
+                                      </div>
+                                      <span className={`shrink-0 text-[11px] transition-transform ${antarExpanded ? "rotate-90" : ""} text-ink/30`}>▶</span>
+                                    </button>
+
+                                    {antarExpanded && (
+                                      <div className="border-t border-ink/10 px-3 pb-2 pt-1">
+                                        {antar.pratyantars.map((prat) => (
+                                          <div
+                                            key={prat.lord}
+                                            className={`flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-[11px] ${
+                                              prat.isCurrent ? "my-0.5 bg-amber-100 font-bold text-amber-900 ring-1 ring-amber-400/50" : "text-ink/55"
+                                            }`}
+                                          >
+                                            <div className="flex items-center gap-1.5">
+                                              {prat.isCurrent && <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />}
+                                              <span>{enName(prat.lord)} Pratyantar</span>
+                                              {prat.isCurrent && <span className="rounded bg-amber-500 px-1 py-px text-[8px] font-bold text-white">Now</span>}
+                                            </div>
+                                            <span className="text-[10px] text-ink/40">{fmtDate(prat.start)} → {fmtDate(prat.end)}</span>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </section>
+          </div>
+
+          {/* ================= RIGHT COLUMN ================= */}
+          <div className="min-w-0 space-y-4">
+            {/* ---- Graha Upay (Remedies) ---- */}
+            <section className={card} aria-labelledby="upay-heading">
+              <div className="mb-3 flex items-baseline justify-between gap-2">
+                <h2 id="upay-heading" className={h2}>Graha Upay (Remedies)</h2>
+                <span className="shrink-0 text-xs text-ink/50">{totalSelected} selected</span>
+              </div>
+
+              <div className="flex flex-wrap gap-2" role="tablist" aria-label="Remedy categories">
+                {catTabs.map((c) => {
+                  const n = catSelectedCount(c.key);
+                  const on = c.key === curCat;
+                  return (
+                    <button
+                      key={c.key}
+                      role="tab"
+                      aria-selected={on}
+                      onClick={() => setActiveCat(c.key)}
+                      className={`rounded-full border px-3.5 py-1.5 text-sm font-semibold transition-colors ${on ? "border-[#6d1414] bg-[#6d1414] text-white" : n ? "border-[#c8902c] bg-[#fdf3d6] text-[#6d1414]" : "border-[#c8902c]/40 bg-white text-ink/80 hover:border-[#8a2020]/50"}`}
+                    >{c.title}{n > 0 ? ` (${n})` : ""}</button>
                   );
                 })}
               </div>
-            </div>
-          )}
 
-          {/* remedies */}
-          <div className="mt-6">
-            <p className="mb-2 font-serif text-xl font-bold text-[#a01414]">{L("heading_remedies", "ग्रह उपाय")}</p>
-            <div className="space-y-3">
-              {rows.map((row, i) => (
-                <div key={i} className="rounded-xl border border-[#8a2020]/20 p-3">
-                  <div><label className={lbl}>ग्रह / श्रेणी</label>
-                    <select className={`${inp} sm:max-w-[220px]`} value={row.planet} onChange={(e) => setRow(i, { planet: e.target.value, remedies: [], remedyCounts: {} })}>
-                      <option value="">—</option>
-                      {(remedyCats.length
-                        ? remedyCats.filter((c) => c.enabled !== false)
-                        : [
-                            ...PLANETS.map((p) => ({ key: p, title: p })),
-                            { key: "Lagna", title: "लग्न" },
-                            { key: MISC_REMEDY_CATEGORY, title: "विशेष उपाय" },
-                          ]
-                      ).map((c) => <option key={c.key} value={c.key}>{c.title}</option>)}
-                    </select>
+              {curCat && (
+                <>
+                  <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                    {remediesFor(curCat).length === 0 && <p className="text-xs text-ink/45 sm:col-span-2">Add remedies for this category in Admin.</p>}
+                    {remediesFor(curCat).map((r) => {
+                      const holder = catRowIdx(curCat).find((i) => rows[i].remedies.includes(r.title));
+                      const checked = holder !== undefined;
+                      return (
+                        <div key={r.id} className={`flex items-center gap-2 rounded-xl border px-3 py-2 ${checked ? "border-[#c8902c] bg-[#fdf0cf]" : "border-ink/15 bg-white"}`}>
+                          <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5">
+                            <input type="checkbox" className="h-4 w-4 shrink-0 accent-[#6d1414]" checked={checked} onChange={() => toggleCatRemedy(curCat, r.title)} />
+                            <span className="min-w-0 break-words text-sm">{r.title}</span>
+                          </label>
+                          {checked && countOptions.length > 0 && (
+                            <select
+                              className="shrink-0 rounded-md border border-ink/20 bg-white px-1.5 py-0.5 text-xs font-semibold"
+                              value={rows[holder!].remedyCounts?.[r.title] || ""}
+                              onChange={(e) => setCatCount(curCat, r.title, e.target.value)}
+                              aria-label={`Count for ${r.title}`}
+                              title="Count / times (optional)"
+                            >
+                              <option value="">Count</option>
+                              {countOptions.map((c) => <option key={c.id} value={c.title}>{c.title}</option>)}
+                            </select>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
-                  {row.planet && (
-                    <div className="mt-2">
-                      <label className={lbl}>उपाय चुनें</label>
-                      <div className="grid gap-1.5 sm:grid-cols-2">
-                        {remediesFor(row.planet).length === 0 && <p className="text-xs text-ink/45">इस श्रेणी के उपाय एडमिन में जोड़ें।</p>}
-                        {remediesFor(row.planet).map((r) => (
-                          <div key={r.id} className="flex flex-wrap items-center gap-1.5 text-sm">
-                            <label className="flex min-h-[32px] items-start gap-2">
-                              <input type="checkbox" className="mt-1 h-4 w-4" checked={row.remedies.includes(r.title)} onChange={() => toggleRemedy(i, r.title)} />
-                              <span>{r.title}</span>
-                            </label>
-                            {row.remedies.includes(r.title) && countOptions.length > 0 && (
-                              <select
-                                className="rounded-md border border-ink/20 px-1.5 py-0.5 text-xs"
-                                value={row.remedyCounts?.[r.title] || ""}
-                                onChange={(e) => setRemedyCount(i, r.title, e.target.value)}
-                                title="संख्या / बार (वैकल्पिक)"
-                              >
-                                <option value="">संख्या —</option>
-                                {countOptions.map((c) => <option key={c.id} value={c.title}>{c.title}</option>)}
-                              </select>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                  <div className="mt-2"><label className={lbl}>टिप्पणी</label><input className={inp} value={row.notes} onChange={(e) => setRow(i, { notes: e.target.value })} /></div>
-                  {rows.length > 1 && <button onClick={() => setRows((rs) => rs.filter((_, idx) => idx !== i))} className="mt-2 text-xs font-semibold text-rose-600">✕ हटाएं</button>}
-                </div>
-              ))}
-            </div>
-            <button onClick={() => setRows((rs) => [...rs, emptyRow()])} className="mt-2 rounded-lg border border-[#8a2020]/40 px-3 py-1.5 text-sm font-semibold text-[#8a2020]">＋ ग्रह जोड़ें</button>
-          </div>
 
-          {/* anushthan — searchable dropdown (results after 3 letters) + chosen chips */}
-          <div className="mt-6">
-            <p className="mb-1 font-serif text-xl font-bold text-[#a01414]">{L("heading_anushthan", "अनुष्ठान")}</p>
-            <p className="mb-2 text-[11px] text-ink/45">PDF/प्रिंट में सबसे ऊपर के 3 अनुष्ठान ही आते हैं।</p>
-            {anushthanCatalog.length === 0 ? (
-              <p className="text-xs text-ink/45">एडमिन → “Anushthan” में अनुष्ठान जोड़ें, फिर यहाँ खोजें।</p>
-            ) : (
-              <>
-                {/* chosen chips (this is the order used in PDF/print) */}
-                {anushthanRows.length > 0 && (
-                  <div className="mb-2 flex flex-wrap gap-1.5">
-                    {anushthanRows.map((r, idx) => (
-                      <span key={r.title} className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${idx < 3 ? "bg-[#8a2020]/10 text-[#8a2020]" : "bg-ink/10 text-ink/50"}`}>
-                        {idx < 3 ? `${idx + 1}. ` : ""}{r.title}
-                        <button type="button" onClick={() => setAnushthanRows((rs) => rs.filter((x) => x.title !== r.title))} className="text-current/70 hover:text-rose-600">✕</button>
-                      </span>
-                    ))}
-                  </div>
-                )}
-                {/* search box */}
-                <input
-                  className={inp}
-                  value={anuQuery}
-                  onChange={(e) => setAnuQuery(e.target.value)}
-                  placeholder="अनुष्ठान खोजें… (कम से कम 3 अक्षर लिखें)"
-                />
-                {anuQuery.trim().length >= 3 && (() => {
-                  const q = anuQuery.trim().toLowerCase();
-                  // search matches BOTH the English admin text and its Hindi form
-                  const matches = anushthanCatalog.filter((a) => {
-                    const hi = anuHi(a);
-                    return `${a.title} ${a.purpose} ${a.dakshina} ${hi.title} ${hi.purpose}`.toLowerCase().includes(q);
-                  });
-                  return (
-                    <ul className="mt-1 max-h-56 divide-y divide-ink/10 overflow-y-auto rounded-lg border border-ink/15 bg-white shadow-sm">
-                      {matches.length === 0 ? (
-                        <li className="px-3 py-2 text-xs text-ink/45">कोई अनुष्ठान नहीं मिला।</li>
-                      ) : matches.map((a) => {
-                        const hi = anuHi(a);
-                        const on = anushthanRows.some((r) => r.title === hi.title);
-                        return (
-                          <li key={a.id}>
-                            <button type="button" onClick={() => toggleAnushthan(a)} className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm hover:bg-[#8a2020]/5">
-                              <span><b>{hi.title}</b><span className="text-ink/55"> · {hi.purpose} · {hi.dakshina}</span></span>
-                              <span className={`shrink-0 text-xs font-bold ${on ? "text-emerald-600" : "text-[#8a2020]"}`}>{on ? "✓ जुड़ा" : "＋ जोड़ें"}</span>
-                            </button>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  );
-                })()}
-              </>
-            )}
-          </div>
-
-          {/* gemstones */}
-          <div className="mt-6">
-            <p className="mb-2 font-serif text-xl font-bold text-[#a01414]">{L("heading_gemstones", "रत्न")}</p>
-            <div className="space-y-3">
-              {gems.map((g, i) => (
-                <div key={i} className="rounded-xl border border-[#8a2020]/20 p-3">
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                    <div><label className={lbl}>ग्रह</label><select className={inp} value={g.planet} onChange={(e) => loadGemInto(i, e.target.value)}><option value="">—</option>{PLANETS.map((p) => <option key={p} value={p}>{p}</option>)}</select></div>
-                    <div><label className={lbl}>रत्न</label><input className={inp} value={g.stone} onChange={(e) => setGemAt(i, { stone: e.target.value })} /></div>
-                    <div><label className={lbl}>वजन</label><input className={inp} value={g.weight} onChange={(e) => setGemAt(i, { weight: e.target.value })} /></div>
-                    <div><label className={lbl}>धातु</label><input className={inp} value={g.metal} onChange={(e) => setGemAt(i, { metal: e.target.value })} /></div>
-                    <div><label className={lbl}>अंगुली</label><input className={inp} value={g.finger} onChange={(e) => setGemAt(i, { finger: e.target.value })} /></div>
-                    <div><label className={lbl}>दिन</label><input className={inp} value={g.day} onChange={(e) => setGemAt(i, { day: e.target.value })} /></div>
-                    <div><label className={lbl}>रुद्राक्ष</label><input className={inp} value={g.rudraksha || ""} onChange={(e) => setGemAt(i, { rudraksha: e.target.value })} placeholder="जैसे 7 मुखी" /></div>
-                    <div><label className={lbl}>कैरेट / रत्ती</label><select className={inp} value={g.carat || ""} onChange={(e) => setGemAt(i, { carat: e.target.value })}><option value="">—</option>{carats.map((c) => <option key={c.id} value={c.title}>{c.title}</option>)}</select></div>
-                    <div><label className={lbl}>ग्रेड</label><select className={inp} value={g.grade || ""} onChange={(e) => setGemAt(i, { grade: e.target.value })}><option value="">— (A)</option>{gemGrades.map((gr) => <option key={gr.id} value={gr.title}>{gr.title}</option>)}</select></div>
-                  </div>
-                  {!!g.rates?.length && (
-                    <div className="mt-2">
-                      <label className={lbl}>मूल्य चुनें</label>
-                      <select
+                  {/* one note per row of this category (normally one; old records with duplicate categories keep every note) */}
+                  {(catRowIdx(curCat).length ? catRowIdx(curCat) : [-1]).map((ri, n) => (
+                    <div key={`${curCat}-${n}`} className="mt-3">
+                      <label className={lbl}>Note for {catTitle(curCat)}{n > 0 ? ` (${n + 1})` : ""}</label>
+                      <input
                         className={inp}
-                        value={g.rates.find((r) => r.label === g.rateLabel)?.id || ""}
-                        onChange={(e) => selectGemRate(i, e.target.value)}
-                      >
-                        <option value="">— चुनें —</option>
-                        {g.rates.map((r) => (
-                          <option key={r.id} value={r.id}>{r.label} — ₹{r.price.toLocaleString("en-IN")}</option>
-                        ))}
-                      </select>
+                        placeholder="Write a note…"
+                        value={ri >= 0 ? rows[ri].notes : ""}
+                        onChange={(e) => setCatNote(curCat, ri, e.target.value)}
+                        onBlur={() => pruneCat(curCat)}
+                      />
+                    </div>
+                  ))}
+                </>
+              )}
+
+              {/* every selection, removable */}
+              {totalSelected > 0 && (
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                  {rows.flatMap((r, i) => (r.planet ? r.remedies.map((t) => ({ i, t, r })) : [])).map(({ i, t, r }) => (
+                    <span key={`${i}-${t}`} className="inline-flex max-w-full items-center gap-1.5 rounded-full bg-[#6d1414] px-3 py-1 text-xs font-semibold text-white">
+                      <span className="min-w-0 break-words">{catTitle(r.planet)}: {remedyLine(r, t)}</span>
+                      <button type="button" onClick={() => { toggleRemedy(i, t); pruneCat(r.planet); }} aria-label={`Remove ${t}`} className="shrink-0 text-white/80 hover:text-white">✕</button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* ---- Anushthan ---- */}
+            <section className={card} aria-labelledby="anu-heading">
+              <div className="mb-3 flex items-baseline justify-between gap-2">
+                <h2 id="anu-heading" className={h2}>Anushthan</h2>
+                <span className="shrink-0 text-xs text-ink/50">only the first 3 print in PDF</span>
+              </div>
+              {anushthanCatalog.length === 0 ? (
+                <p className="text-xs text-ink/45">Add anushthan in Admin → “Anushthan”, then search for it here.</p>
+              ) : (
+                <>
+                  <input
+                    className={inp}
+                    value={anuQuery}
+                    onChange={(e) => setAnuQuery(e.target.value)}
+                    placeholder="🔍 Search anushthan… (type at least 3 letters)"
+                  />
+                  {anuQuery.trim().length >= 3 && (() => {
+                    const q = anuQuery.trim().toLowerCase();
+                    // search matches BOTH the English admin text and its Hindi form
+                    const matches = anushthanCatalog.filter((a) => {
+                      const hi = anuHi(a);
+                      return `${a.title} ${a.purpose} ${a.dakshina} ${hi.title} ${hi.purpose}`.toLowerCase().includes(q);
+                    });
+                    return (
+                      <ul className="mt-1 max-h-56 divide-y divide-ink/10 overflow-y-auto rounded-lg border border-ink/15 bg-white shadow-sm">
+                        {matches.length === 0 ? (
+                          <li className="px-3 py-2 text-xs text-ink/45">No anushthan found.</li>
+                        ) : matches.map((a) => {
+                          const hi = anuHi(a);
+                          const on = anushthanRows.some((r) => r.title === hi.title);
+                          return (
+                            <li key={a.id}>
+                              <button type="button" onClick={() => toggleAnushthan(a)} className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm hover:bg-[#8a2020]/5">
+                                <span><b>{hi.title}</b><span className="text-ink/55"> · {hi.purpose} · {hi.dakshina}</span></span>
+                                <span className={`shrink-0 text-xs font-bold ${on ? "text-emerald-600" : "text-[#8a2020]"}`}>{on ? "✓ Added" : "＋ Add"}</span>
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    );
+                  })()}
+                  {/* chosen chips — this is the order used in PDF/print */}
+                  {anushthanRows.length > 0 && (
+                    <div className="mt-3 flex flex-wrap gap-1.5">
+                      {anushthanRows.map((r, idx) => (
+                        <span key={r.title} className={`inline-flex max-w-full items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${idx < 3 ? "bg-[#6d1414] text-white" : "bg-ink/10 text-ink/55"}`}>
+                          <span className="min-w-0 break-words">{idx + 1}. {r.title}</span>
+                          <button type="button" onClick={() => setAnushthanRows((rs) => rs.filter((x) => x.title !== r.title))} aria-label={`Remove ${r.title}`} className="shrink-0 opacity-80 hover:opacity-100">✕</button>
+                        </span>
+                      ))}
                     </div>
                   )}
-                  <div className="mt-2 flex items-center justify-between">
-                    {gemPrice(g)
-                      ? <span className="rounded-md bg-emerald-50 px-2.5 py-1 text-sm font-bold text-emerald-700">मूल्य: {gemPrice(g)}</span>
-                      : <span className="text-xs text-ink/40">कैरेट व ग्रेड चुनें → मूल्य अपने आप (रेट एडमिन में सेट करें)</span>}
-                    {gems.length > 1 && <button onClick={() => setGems((gs) => gs.filter((_, idx) => idx !== i))} className="text-xs font-semibold text-rose-600">✕ हटाएं</button>}
-                  </div>
-                </div>
-              ))}
-            </div>
-            <button onClick={() => setGems((gs) => [...gs, blankGem()])} className="mt-2 rounded-lg border border-[#8a2020]/40 px-3 py-1.5 text-sm font-semibold text-[#8a2020]">＋ रत्न जोड़ें</button>
-          </div>
+                </>
+              )}
+            </section>
 
-          <div className="mt-4"><label className={lbl}>{L("heading_notes", "अतिरिक्त टिप्पणी")}</label><textarea className={inp} rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} /></div>
+            {/* ---- Gemstones ---- */}
+            <section className={card} aria-labelledby="gem-heading">
+              <div className="mb-3 flex items-baseline justify-between gap-2">
+                <h2 id="gem-heading" className={h2}>Gemstones</h2>
+                {gems.length === 1 && gemPrice(gems[0]) && <span className="shrink-0 text-sm text-ink/60">Price: <b className="text-xl text-[#8a2020]">{gemPrice(gems[0])}</b></span>}
+              </div>
+              <div className="space-y-4">
+                {gems.map((g, i) => (
+                  <div key={i} className={gems.length > 1 ? "rounded-xl border border-[#8a2020]/15 p-3" : ""}>
+                    {gems.length > 1 && (
+                      <div className="mb-2 flex items-center justify-between">
+                        <span className="text-sm font-bold text-ink/70">Gemstone {i + 1}</span>
+                        {gemPrice(g) && <span className="text-sm text-ink/60">Price: <b className="text-base text-[#8a2020]">{gemPrice(g)}</b></span>}
+                      </div>
+                    )}
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                      <div><label className={lbl}>Planet</label><select className={inp} value={g.planet} onChange={(e) => loadGemInto(i, e.target.value)}><option value="">—</option>{PLANETS.map((p) => <option key={p} value={p}>{p}</option>)}</select></div>
+                      <div><label className={lbl}>Stone</label><input className={inp} value={g.stone} onChange={(e) => setGemAt(i, { stone: e.target.value })} /></div>
+                      <div><label className={lbl}>Weight</label><input className={inp} value={g.weight} onChange={(e) => setGemAt(i, { weight: e.target.value })} /></div>
+                      <div><label className={lbl}>Metal</label><input className={inp} value={g.metal} onChange={(e) => setGemAt(i, { metal: e.target.value })} /></div>
+                    </div>
+                    <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-5">
+                      <div><label className={lbl}>Finger</label><input className={inp} value={g.finger} onChange={(e) => setGemAt(i, { finger: e.target.value })} /></div>
+                      <div><label className={lbl}>Day</label><input className={inp} value={g.day} onChange={(e) => setGemAt(i, { day: e.target.value })} /></div>
+                      <div><label className={lbl}>Rudraksha</label><input className={inp} value={g.rudraksha || ""} onChange={(e) => setGemAt(i, { rudraksha: e.target.value })} placeholder="e.g. 7 Mukhi" /></div>
+                      <div><label className={lbl}>Carat / Ratti</label><select className={inp} value={g.carat || ""} onChange={(e) => setGemAt(i, { carat: e.target.value })}><option value="">—</option>{carats.map((c) => <option key={c.id} value={c.title}>{c.title}</option>)}</select></div>
+                      <div><label className={lbl}>Grade</label><select className={inp} value={g.grade || ""} onChange={(e) => setGemAt(i, { grade: e.target.value })}><option value="">— (A)</option>{gemGrades.map((gr) => <option key={gr.id} value={gr.title}>{gr.title}</option>)}</select></div>
+                    </div>
+                    {!!g.rates?.length && (
+                      <div className="mt-3">
+                        <label className={lbl}>Select price</label>
+                        <select
+                          className={inp}
+                          value={g.rates.find((r) => r.label === g.rateLabel)?.id || ""}
+                          onChange={(e) => selectGemRate(i, e.target.value)}
+                        >
+                          <option value="">— Choose —</option>
+                          {g.rates.map((r) => (
+                            <option key={r.id} value={r.id}>{r.label} — ₹{r.price.toLocaleString("en-IN")}</option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                    {!gemPrice(g) && <p className="mt-2 text-xs text-ink/40">Choose carat &amp; grade → the price fills in automatically (set the rates in Admin).</p>}
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      {i === gems.length - 1 && (
+                        <button type="button" onClick={() => setGems((gs) => [...gs, blankGem()])} className="rounded-lg border border-[#8a2020]/40 px-3.5 py-1.5 text-sm font-bold text-[#8a2020] hover:bg-[#fdf3d6]">＋ Add gemstone</button>
+                      )}
+                      <button type="button" onClick={() => setGems((gs) => (gs.length > 1 ? gs.filter((_, idx) => idx !== i) : [blankGem()]))} className="rounded-lg border border-[#8a2020]/40 px-3.5 py-1.5 text-sm font-bold text-[#8a2020] hover:bg-rose-50">✕ Remove</button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+
+            {/* ---- Additional notes ---- */}
+            <section className={card}>
+              <label className={lbl} htmlFor="rx-notes">Additional notes</label>
+              <textarea id="rx-notes" className={inp} rows={3} placeholder="Write here…" value={notes} onChange={(e) => setNotes(e.target.value)} />
+            </section>
+          </div>
         </div>
-      </div>
+      </main>
 
       </>)}
 
       {/* ===== PAGE FOOTER (end) ===== */}
       <footer className="rx-noprint mt-2 shadow-inner"><Footer L={L} /></footer>
 
-      {/* zoom modal */}
-      {zoom && chart && (
-        <div className="rx-noprint fixed inset-0 z-[120] grid place-items-center bg-black/70 p-4" onClick={() => setZoom(false)}>
-          <div className="relative max-h-[92vh] w-full max-w-[620px] overflow-y-auto rounded-2xl bg-white p-3 sm:p-4" onClick={(e) => e.stopPropagation()}>
-            <button onClick={() => setZoom(false)} className="absolute right-2 top-2 grid h-8 w-8 place-items-center rounded-full bg-ink/10 text-ink">✕</button>
-            <p className="mb-2 text-center font-serif text-2xl font-bold text-[#a01414]">{L("heading_kundali", "लग्न कुण्डली")}</p>
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={chart} alt="लग्न कुण्डली (बड़ी)" className="mx-auto w-full max-w-[540px]" />
-          </div>
-        </div>
-      )}
-
-      {/* gochar zoom modal */}
-      {gocharZoom && gochar && (
-        <div className="rx-noprint fixed inset-0 z-[120] grid place-items-center bg-black/70 p-4" onClick={() => setGocharZoom(false)}>
-          <div className="relative max-h-[92vh] w-full max-w-[620px] overflow-y-auto rounded-2xl bg-white p-3 sm:p-4" onClick={(e) => e.stopPropagation()}>
-            <button onClick={() => setGocharZoom(false)} className="absolute right-2 top-2 grid h-8 w-8 place-items-center rounded-full bg-ink/10 text-ink">✕</button>
-            <p className="mb-2 text-center font-serif text-2xl font-bold text-[#1a5276]">गोचर कुण्डली (वर्तमान)</p>
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={gochar} alt="गोचर (बड़ा)" className="mx-auto w-full max-w-[540px]" />
-          </div>
-        </div>
-      )}
+      {/* zoom modals — interactive chart, same data as the Kundli card */}
+      {zoom && curView && zoomModal(() => setZoom(false))}
+      {gocharZoom && curView && zoomModal(() => setGocharZoom(false))}
 
       {/* print doc */}
       {view === "rx" && portal && createPortal(
