@@ -22,7 +22,7 @@ function LoginForm() {
       const data = await res.json().catch(() => ({} as { error?: string }));
       if (!res.ok) throw new Error(data.error || `Login failed (HTTP ${res.status}). Server settings check karein.`);
       const next = params.get("next");
-      window.location.replace(next && next.startsWith("/prescription-pad") ? next : "/prescription-pad");
+      window.location.replace(next && next.startsWith("/prescription-pad") ? next : "/prescription-pad/dashboard");
     } catch (err) { setError(err instanceof Error ? err.message : "Unable to login"); }
     finally { setBusy(false); }
   }
