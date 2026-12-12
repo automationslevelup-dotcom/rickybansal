@@ -26,10 +26,6 @@ const day = (iso: string) => new Date(iso).toLocaleDateString("en-IN", { day: "2
 
 export const tagCls = (t: string) => /vip/i.test(t) ? "bg-[#deb35a] text-[#3a1210]" : /follow/i.test(t) ? "bg-sky-100 text-sky-900" : /pending|due/i.test(t) ? "bg-red-100 text-red-800" : "bg-[#f1e6d5] text-[#5a4538]";
 
-function isKundli(k: unknown): k is Kundli {
-  const x = k as Kundli | null;
-  return !!x && Array.isArray(x.planets) && x.planets.length > 0 && typeof x.asc_rashi === "number" && typeof x.ascendant_lon === "number";
-}
 function kundliFor(dob: string, tob: string, place: string): { k: Kundli | null; placeFound: boolean } {
   if (!dob || !tob) return { k: null, placeFound: true };
   const [y, m, d] = dob.split("-").map(Number); const [hh, mm] = tob.split(":").map(Number);
@@ -90,9 +86,9 @@ export function ClientProfile({ clientKey }: { clientKey: string }) {
 
   const latest = recs?.[0];
   const withBirth = recs?.find((r) => r.dob && r.tob) ?? latest;
-  const stored = useMemo(() => recs?.find((r) => isKundli(r.kundali))?.kundali as Kundli | undefined, [recs]);
+  // always recalculate: the kundali saved inside a prescription has a different shape and can be incomplete
   const computed = useMemo(() => (withBirth ? kundliFor(withBirth.dob, withBirth.tob, withBirth.place) : { k: null, placeFound: true }), [withBirth]);
-  const k = stored ?? computed.k;
+  const k = computed.k;
 
   if (recs === null) return <DashboardShell active="Clients"><p className="text-[#6b5446]">Loading…</p></DashboardShell>;
   if (!latest) return (
@@ -160,7 +156,7 @@ export function ClientProfile({ clientKey }: { clientKey: string }) {
                   <thead><tr className="border-b border-[#ecdcc9] text-xs uppercase text-[#8a7766]"><th className="py-1.5 pr-2">Planet</th><th className="pr-2">Sign</th><th className="pr-2">House</th><th>Nakshatra</th></tr></thead>
                   <tbody>{k.planets.map((p) => (<tr key={p.name} className="border-b border-[#f1e6d5]"><td className="py-1.5 pr-2 font-bold" style={{ color: p.color }}>{p.name}{p.retro ? " ᴿ" : ""}</td><td className="pr-2">{p.sign}</td><td className="pr-2">{p.house}</td><td>{p.nakshatra}</td></tr>))}</tbody>
                 </table></div>
-                {!stored && !computed.placeFound && <p className="text-xs text-amber-800">Birth place “{withBirth?.place}” is not in the city list — Lucknow coordinates were used for this chart.</p>}
+                {!computed.placeFound && <p className="text-xs text-amber-800">Birth place “{withBirth?.place}” is not in the city list — Lucknow coordinates were used for this chart.</p>}
                 <div className="flex flex-wrap gap-2 pt-1">
                   {tools.map(([p, l]) => <button key={p} type="button" onClick={() => openTool(p, withBirth!.dob, withBirth!.tob, withBirth!.place)} className={`${btn} border border-[#e7d6c0] bg-white text-[#5a4538] hover:border-[#c8902c]`}>{l} →</button>)}
                 </div>
