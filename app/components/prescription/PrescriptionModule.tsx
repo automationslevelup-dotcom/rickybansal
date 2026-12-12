@@ -777,7 +777,7 @@ export function PrescriptionPad({ initial }: { initial?: PadInitial } = {}) {
   );
 
   return (
-    <div className="flex min-h-screen w-full flex-col overflow-x-hidden bg-[#f6efe2] print:bg-white">
+    <div className="flex min-h-screen w-full flex-col overflow-x-clip bg-[#f6efe2] print:bg-white">
       <style>{`@media print { .rx-noprint { display:none !important; } .rx-print-footer { position:fixed; bottom:0; left:0; right:0; } }`}</style>
 
       {/* ===== MENU + ACTIONS ===== */}
