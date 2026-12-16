@@ -4,6 +4,7 @@
 import "regenerator-runtime/runtime";
 import {
   rgb,
+  degrees,
   pushGraphicsState,
   popGraphicsState,
   setTextRenderingMode,
@@ -96,7 +97,7 @@ export type Measure = ReturnType<typeof makeMeasure>;
 
 /** Text with a synthetic bold in ONE pass (fill + thin outline). weight = outline width / font size. */
 export function drawTextPt(
-  page: PDFPage, font: PDFFont, text: string, xPt: number, yPt: number, size: number, color: Rgb, weight = 0.022
+  page: PDFPage, font: PDFFont, text: string, xPt: number, yPt: number, size: number, color: Rgb, weight = 0.022, skewDeg = 0
 ) {
   if (!text) return;
   if (weight > 0) {
@@ -106,10 +107,10 @@ export function drawTextPt(
       setLineWidth(size * weight),
       setStrokingRgbColor(color.r, color.g, color.b)
     );
-    page.drawText(text, { x: xPt, y: yPt, size, font, color: rgb(color.r, color.g, color.b) });
+    page.drawText(text, { x: xPt, y: yPt, size, font, color: rgb(color.r, color.g, color.b), ...(skewDeg ? { xSkew: degrees(skewDeg) } : {}) });
     page.pushOperators(popGraphicsState());
   } else {
-    page.drawText(text, { x: xPt, y: yPt, size, font, color: rgb(color.r, color.g, color.b) });
+    page.drawText(text, { x: xPt, y: yPt, size, font, color: rgb(color.r, color.g, color.b), ...(skewDeg ? { xSkew: degrees(skewDeg) } : {}) });
   }
 }
 
