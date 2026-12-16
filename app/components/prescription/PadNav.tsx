@@ -91,7 +91,7 @@ export function SidebarContent({ active, onNavigate, onView, astro }: { active: 
       </nav>
       <div className="mx-4 border-t border-white/10 px-1 pb-5 pt-3">
         <a href={`${PAD}/plans`} onClick={onNavigate} className="mb-3 flex items-center justify-center gap-2 rounded-xl bg-[#deb35a] px-4 py-2 text-[13px] font-bold text-[#2b1408] hover:bg-[#e8c070]">🔒 Purchase plan</a>
-        <p className="text-[15px] font-semibold text-white">Pandit Ji</p>
+        <p className="text-[15px] font-semibold text-white">Ricky Ji</p>
         <p className="mt-1 text-sm text-[#f6e9dc]/80">Astrologer · <button onClick={signOut} className="underline-offset-2 hover:underline">Sign out</button></p>
       </div>
     </div>
