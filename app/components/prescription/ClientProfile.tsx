@@ -1,4 +1,5 @@
 "use client";
+import { richToPlain } from "@/lib/prescriptionPad/richText";
 
 import { useEffect, useMemo, useState } from "react";
 import { CITIES } from "@/lib/calculators";
@@ -208,7 +209,7 @@ export function ClientProfile({ clientKey }: { clientKey: string }) {
                       {rems.length > 0 && (
                         <div><p className="mb-1 text-xs font-bold uppercase tracking-wide text-[#8b2222]">Upay</p>
                           <ul className="space-y-1">{rems.map((x, i) => (
-                            <li key={i} className="rounded-lg bg-[#faf3e7] px-3 py-2"><b>{x.planet}:</b> {x.remedies.map((t) => (x.remedyCounts?.[t] ? `${t} (${x.remedyCounts[t]})` : t)).join(", ")}{x.notes && <span className="block text-xs text-[#6b5446]">{x.notes}</span>}</li>
+                            <li key={i} className="rounded-lg bg-[#faf3e7] px-3 py-2"><b>{x.planet}:</b> {x.remedies.map((t) => (x.remedyCounts?.[t] ? `${t} (${x.remedyCounts[t]})` : t)).join(", ")}{x.notes && <span className="block text-xs text-[#6b5446]">{richToPlain(x.notes)}</span>}</li>
                           ))}</ul></div>
                       )}
                       {gems.length > 0 && (
@@ -221,7 +222,7 @@ export function ClientProfile({ clientKey }: { clientKey: string }) {
                         <div><p className="mb-1 text-xs font-bold uppercase tracking-wide text-[#8b2222]">Anushthan</p>
                           <ul className="list-disc pl-5">{r.anushthan.map((a, i) => <li key={i}>{a.title}{a.purpose ? ` — ${a.purpose}` : ""}{a.dakshina ? ` (दक्षिणा ${a.dakshina})` : ""}</li>)}</ul></div>
                       )}
-                      {r.notes && <p><b>Notes:</b> {r.notes}</p>}
+                      {r.notes && <p className="whitespace-pre-line"><b>Notes:</b> {richToPlain(r.notes)}</p>}
                       {!rems.length && !gems.length && !r.notes && <p className="text-[#8a7766]">No upay or ratna were saved on this visit.</p>}
                       <a href={`${PAD}?open=${encodeURIComponent(r.id)}`} className="inline-block font-semibold text-[#8b2222] underline">Open this prescription →</a>
                     </div>
