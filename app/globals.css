@@ -243,3 +243,6 @@ a[class*="border-gold-500"]:active, button[class*="border-gold-500"]:active {
     color-adjust: exact !important;
   }
 }
+
+/* rich note editor placeholder */
+.rx-rich:empty:before { content: attr(data-placeholder); color: rgba(0,0,0,0.35); pointer-events: none; }
