@@ -43,8 +43,12 @@ export function parseRich(src: string): RichPara[] {
   const walk = (node: Node, st: St) => {
     node.childNodes.forEach((n) => {
       if (n.nodeType === 3) {
-        const t = (n.textContent || "").replace(/\u00a0/g, " ").replace(/\n/g, " ");
-        if (t) cur().push({ text: t, ...st });
+        // Chrome stores Enter as a literal "\n" inside the text when the box is pre-wrap → keep it as a line break
+        const t = (n.textContent || "").replace(/\u00a0/g, " ").replace(/\r/g, "");
+        t.split("\n").forEach((seg, i) => {
+          if (i > 0) newLine();
+          if (seg) cur().push({ text: seg, ...st });
+        });
         return;
       }
       if (n.nodeType !== 1) return;
