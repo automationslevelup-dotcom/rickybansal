@@ -20,6 +20,7 @@ import { PDFDocument, rgb, type PDFFont, type PDFImage, type PDFPage } from "pdf
 import fontkit from "@pdf-lib/fontkit";
 import { loadAsset, makeMeasure, drawTextPt, drawBanner, FONT_URL, type Measure } from "./pdfUtil";
 import { drawCoverPage } from "./coverPage";
+import { layoutRich, type RichLine } from "./richText";
 export { preloadPdfAssets } from "./pdfUtil";
 import {
   PAGE,
@@ -152,6 +153,35 @@ function drawTextFit(
   drawText(page, font, text, xMm, yMm, mode, { size: m.fitSize(text, maxWidthMm, maxSize, minSize), color });
 }
 
+/** Draw one wrapped rich-text line (bold / italic / underline / colour per word). */
+function drawRichLine(
+  page: PDFPage, font: PDFFont, m: Measure, line: RichLine, xMm: number, yMm: number, mode: PdfMode, size: number
+) {
+  const spaceMm = m.mm(" ", size);
+  let x = xMm;
+  line.forEach((w, i) => {
+    if (i > 0 && !w.glue) x += spaceMm;
+    const col = hexToRgb(w.color) ?? DEFAULT_TEXT_COLOR;
+    const { x: px, y: py } = pt(x, yMm, mode);
+    drawTextPt(page, font, w.text, px, py, size, col, w.bold ? 0.07 : 0.022, w.italic ? 12 : 0);
+    const wMm = m.mm(w.text, size) * (w.bold ? 1.03 : 1);
+    if (w.underline) {
+      // underline also bridges the space to the next word when that one is underlined too
+      const next = line[i + 1];
+      const end = x + wMm + (next && !next.glue && next.underline ? spaceMm : 0);
+      const a = pt(x, yMm + size * 0.045, mode), b = pt(end, yMm + size * 0.045, mode);
+      page.drawLine({ start: { x: a.x, y: a.y }, end: { x: b.x, y: b.y }, thickness: Math.max(0.4, size * 0.05), color: rgb(col.r, col.g, col.b) });
+    }
+    x += wMm;
+  });
+}
+function hexToRgb(h?: string) {
+  const mt = h && /^#([0-9a-f]{6})$/i.exec(h);
+  if (!mt) return null;
+  const n = parseInt(mt[1], 16);
+  return { r: ((n >> 16) & 255) / 255, g: ((n >> 8) & 255) / 255, b: (n & 255) / 255 };
+}
+
 export async function generatePrescriptionPdf(data: PrescriptionPdfData, mode: PdfMode): Promise<Blob> {
   const doc = await PDFDocument.create();
   doc.registerFontkit(fontkit);
@@ -246,7 +276,7 @@ export async function generatePrescriptionPdf(data: PrescriptionPdfData, mode: P
   const drawSectionTitle = drawSectionBanner;
   const blockHeightOf = (row: PdfRemedyRow) => {
     const w = rb.widthMm - rb.indentMm;
-    const n = row.remedyLines.flatMap((l) => m.wrap(`• ${l}`, w, rb.bodyFontSize)).length + (row.notes ? m.wrap(`टिप्पणी: ${row.notes}`, w, rb.bodyFontSize).length : 0);
+    const n = row.remedyLines.flatMap((l) => m.wrap(`• ${l}`, w, rb.bodyFontSize)).length + (row.notes ? layoutRich(m, row.notes, "टिप्पणी: ", w, rb.bodyFontSize).length : 0);
     return rb.headingLineHeightMm + n * rb.lineHeightMm;
   };
 
@@ -255,15 +285,19 @@ export async function generatePrescriptionPdf(data: PrescriptionPdfData, mode: P
     drawSectionBanner(L("heading_remedies", "ग्रह उपाय"), blockHeightOf(data.remedyRows[0])); // banner never sits alone at a page end
     data.remedyRows.forEach((row) => {
       const remedyLines = row.remedyLines.flatMap((l) => m.wrap(`• ${l}`, rb.widthMm - rb.indentMm, rb.bodyFontSize));
-      const notesLines = row.notes ? m.wrap(`टिप्पणी: ${row.notes}`, rb.widthMm - rb.indentMm, rb.bodyFontSize) : [];
-      const bodyLines = [...remedyLines, ...notesLines];
-      const blockHeightMm = rb.headingLineHeightMm + bodyLines.length * rb.lineHeightMm;
+      const notesLines = row.notes ? layoutRich(m, row.notes, "टिप्पणी: ", rb.widthMm - rb.indentMm, rb.bodyFontSize) : [];
+      const bodyCount = remedyLines.length + notesLines.length;
+      const blockHeightMm = rb.headingLineHeightMm + bodyCount * rb.lineHeightMm;
       ensureSpace(blockHeightMm);
       const color = PLANET_COLORS[row.planet] ?? DEFAULT_TEXT_COLOR;
       drawText(cursor.page, font, row.planet, rb.startXMm, cursor.yMm, mode, { size: rb.headingFontSize, color });
       cursor.yMm += rb.headingLineHeightMm;
-      bodyLines.forEach((line) => {
+      remedyLines.forEach((line) => {
         drawText(cursor.page, font, line, rb.startXMm + rb.indentMm, cursor.yMm, mode, { size: rb.bodyFontSize });
+        cursor.yMm += rb.lineHeightMm;
+      });
+      notesLines.forEach((line) => {
+        drawRichLine(cursor.page, font, m, line, rb.startXMm + rb.indentMm, cursor.yMm, mode, rb.bodyFontSize);
         cursor.yMm += rb.lineHeightMm;
       });
       cursor.yMm += rb.blockGapMm;
@@ -523,12 +557,12 @@ export async function generatePrescriptionPdf(data: PrescriptionPdfData, mode: P
 
   // ---- notes (flows just below the last section, same cursor) ----
   if (data.notes) {
-    const lines = m.wrap(`टिप्पणी: ${data.notes}`, NOTES_FIELD.widthMm, NOTES_FIELD.fontSize);
+    const lines = layoutRich(m, data.notes, "टिप्पणी: ", NOTES_FIELD.widthMm, NOTES_FIELD.fontSize);
     ensureSpace(lines.length * NOTES_FIELD.lineHeightMm);
     // Keep the general astrologer Tipanni visually separate from the
     // planet-wise remedy notes above it, with a little breathing room.
     cursor.yMm += NOTES_FIELD.topOffsetMm;
-    lines.forEach((line, i) => drawText(cursor.page, font, line, NOTES_FIELD.xMm, cursor.yMm + i * NOTES_FIELD.lineHeightMm, mode, { size: NOTES_FIELD.fontSize }));
+    lines.forEach((line, i) => drawRichLine(cursor.page, font, m, line, NOTES_FIELD.xMm, cursor.yMm + i * NOTES_FIELD.lineHeightMm, mode, NOTES_FIELD.fontSize));
     cursor.yMm += lines.length * NOTES_FIELD.lineHeightMm;
   }
 
