@@ -7,6 +7,8 @@ import { PLANETS, MISC_REMEDY_CATEGORY, DEFAULT_PAD_SECTIONS, DEFAULT_PAD_LABELS
 import { generatePrescriptionPdf, preloadPdfAssets, downloadPdf, type PrescriptionPdfData } from "@/lib/prescriptionPad/generatePdf";
 import { toHindi } from "@/lib/prescriptionPad/hindi";
 import { computeFullDasha, RASHIS, type MahaDasha } from "@/lib/vedic";
+import { RichNoteEditor } from "./RichNoteEditor";
+import { richToPlain, richToSafeHtml } from "@/lib/prescriptionPad/richText";
 import { KundaliMilan } from "./KundaliMilan";
 import { BirthChildKundali } from "./BirthChildKundali";
 import { VargaCharts, PDF_ALWAYS } from "./VargaCharts";
@@ -596,7 +598,7 @@ export function PrescriptionPad({ initial }: { initial?: PadInitial } = {}) {
     if (rem.length) { L.push("*उपाय:*"); rem.forEach((x) => L.push("• " + x)); }
     const gem = gems.filter((g) => g.stone).map((g) => `${g.planet} → ${g.stone} (${g.weight}, ${g.finger})${gemPrice(g) ? ` — ${gemPrice(g)}` : ""}`);
     if (gem.length) { L.push("*रत्न:*"); gem.forEach((x) => L.push("• " + x)); }
-    if (notes) L.push(`टिप्पणी: ${notes}`);
+    if (notes) L.push(`टिप्पणी: ${richToPlain(notes)}`);
     if (link) L.push(`\n📄 पूरी रिपोर्ट देखें/डाउनलोड करें:\n${link}`);
     L.push("\n— Vedic Divine Astro");
     return L.join("\n");
@@ -1164,11 +1166,10 @@ export function PrescriptionPad({ initial }: { initial?: PadInitial } = {}) {
                   {(catRowIdx(curCat).length ? catRowIdx(curCat) : [-1]).map((ri, n) => (
                     <div key={`${curCat}-${n}`} className="mt-3">
                       <label className={lbl}>Note for {catTitle(curCat)}{n > 0 ? ` (${n + 1})` : ""}</label>
-                      <input
-                        className={inp}
-                        placeholder="Write a note…"
+                      <RichNoteEditor
+                        key={`${curCat}-${n}`}
                         value={ri >= 0 ? rows[ri].notes : ""}
-                        onChange={(e) => setCatNote(curCat, ri, e.target.value)}
+                        onChange={(v) => setCatNote(curCat, ri, v)}
                         onBlur={() => pruneCat(curCat)}
                       />
                     </div>
@@ -1304,7 +1305,7 @@ export function PrescriptionPad({ initial }: { initial?: PadInitial } = {}) {
             {/* ---- Additional notes ---- */}
             <section className={card}>
               <label className={lbl} htmlFor="rx-notes">Additional notes</label>
-              <textarea id="rx-notes" className={inp} rows={3} placeholder="Write here…" value={notes} onChange={(e) => setNotes(e.target.value)} />
+              <RichNoteEditor id="rx-notes" minRows={3} placeholder="Write here…" value={notes} onChange={setNotes} />
             </section>
           </div>
         </div>
@@ -1373,7 +1374,7 @@ export function PrescriptionPad({ initial }: { initial?: PadInitial } = {}) {
               {rows.some((r) => r.planet) && (
                 <table className="mt-3 w-full border-collapse text-[12px]">
                   <thead><tr className="bg-[#f2e4d6] text-left"><th className="border border-ink/20 px-2 py-1">ग्रह</th><th className="border border-ink/20 px-2 py-1">उपाय</th><th className="border border-ink/20 px-2 py-1">टिप्पणी</th></tr></thead>
-                  <tbody>{rows.filter((r) => r.planet).map((r, i) => (<tr key={i}><td className="border border-ink/20 px-2 py-1 align-top">{r.planet}</td><td className="border border-ink/20 px-2 py-1 align-top">{r.remedies.map((x, j) => <div key={j}>• {remedyLine(r, x)}</div>)}</td><td className="border border-ink/20 px-2 py-1 align-top">{r.notes}</td></tr>))}</tbody>
+                  <tbody>{rows.filter((r) => r.planet).map((r, i) => (<tr key={i}><td className="border border-ink/20 px-2 py-1 align-top">{r.planet}</td><td className="border border-ink/20 px-2 py-1 align-top">{r.remedies.map((x, j) => <div key={j}>• {remedyLine(r, x)}</div>)}</td><td className="border border-ink/20 px-2 py-1 align-top" dangerouslySetInnerHTML={{ __html: richToSafeHtml(r.notes) }} /></tr>))}</tbody>
                 </table>
               )}
               {gems.some((g) => g.stone) && (
@@ -1383,7 +1384,7 @@ export function PrescriptionPad({ initial }: { initial?: PadInitial } = {}) {
                   ))}
                 </div>
               )}
-              {notes && <p className="mt-2 text-[12px]"><b>टिप्पणी:</b> {notes}</p>}
+              {notes && <p className="mt-2 text-[12px]"><b>टिप्पणी:</b> <span dangerouslySetInnerHTML={{ __html: richToSafeHtml(notes) }} /></p>}
             </div>
           </div>
         </div>,
