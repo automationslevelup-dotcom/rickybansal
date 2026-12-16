@@ -120,7 +120,7 @@ export function Dashboard() {
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <p suppressHydrationWarning className={`${eyebrow} min-h-[1em] text-[#6b5446]`}>{now ? fmtLong(now) : ""}</p>
-            <h1 className="mt-3 font-serif text-4xl font-bold text-[#3b1d12] sm:text-5xl">Namaste, Pandit Ji</h1>
+            <h1 className="mt-3 font-serif text-4xl font-bold text-[#3b1d12] sm:text-5xl">Namaste, Ricky Ji</h1>
           </div>
           <label className="flex items-center gap-2 rounded-2xl border border-[#e7d6c0] bg-white px-5 py-3 text-sm text-[#5a4538] shadow-sm">
             Location:
