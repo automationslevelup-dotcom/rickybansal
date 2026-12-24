@@ -4,6 +4,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { SHODASHAVARGA, VARGA_NAMES, type VargaCode } from "@/lib/varga";
 import { buildVargaChart, type KundaliIn, type VargaChartData, type VargaPlanetRow } from "@/lib/vargaChart";
+import { HOUSE_NUMBER_POS, layoutHouse } from "@/lib/chartLayout";
+import { ABBR_EN, signEn, toEnglish } from "@/lib/prescriptionPad/english";
 import { RASHIS } from "@/lib/vedic";
 
 /** D1 and D9 are always part of the PDF report; the rest are the astrologer's choice. */
@@ -24,32 +26,24 @@ export const N_POLY: [number, number][][] = [
   [[400, 200], [300, 100], [400, 0]],
   [[400, 0], [300, 100], [200, 0]],
 ];
-export const N_LABEL: [number, number][] = [[200, 80], [100, 28], [28, 100], [88, 200], [28, 300], [100, 372], [200, 320], [300, 372], [372, 300], [312, 200], [372, 100], [300, 28]];
-export const N_SIGN: [number, number][] = [[200, 176], [100, 78], [78, 100], [152, 200], [78, 300], [100, 322], [200, 224], [300, 322], [322, 300], [248, 200], [322, 100], [300, 78]];
 
-function PlanetStack({ x, y, items }: { x: number; y: number; items: VargaPlanetRow[] }) {
-  const cols = items.length > 4 ? 2 : 1;
-  return (
-    <text x={x} y={y} textAnchor="middle" fontSize={items.length > 4 ? 13 : 15} fontWeight={700}>
-      {items.map((p, i) => (
-        <tspan key={p.name} x={cols === 2 ? x + (i % 2 === 0 ? -14 : 14) : x} dy={cols === 2 ? (i % 2 === 0 ? (i === 0 ? -((Math.ceil(items.length / 2) - 1) * 8) : 16) : 0) : (i === 0 ? -((items.length - 1) * 8) : 16)} fill={p.color}>{p.abbr}</tspan>
-      ))}
-    </text>
-  );
-}
+const abbr = (p: VargaPlanetRow) => ABBR_EN[toEnglish(p.name)] ?? p.abbr;
 
 export function NorthChart({ c }: { c: VargaChartData }) {
   return (
-    <svg viewBox="-4 -4 408 408" className="mx-auto block w-full max-w-[420px]" role="img" aria-label={`${c.title} — उत्तर भारतीय चार्ट`}>
+    <svg viewBox="-4 -4 408 408" className="mx-auto block w-full max-w-[420px]" role="img" aria-label={`${c.title} — North Indian chart`}>
       <rect x="0" y="0" width="400" height="400" fill="#fffdf8" stroke="#a01414" strokeWidth="2" />
       {N_POLY.map((pts, i) => <polygon key={i} points={pts.map((q) => q.join(",")).join(" ")} fill="none" stroke="#a01414" strokeWidth="1.5" />)}
-      {c.houses.map((h, i) => (
-        <g key={h.house}>
-          <text x={N_SIGN[i][0]} y={N_SIGN[i][1]} textAnchor="middle" fontSize="11" fill="#7a6a55">{h.sign + 1}</text>
-          {i === 0 && <text x={N_LABEL[0][0]} y={N_LABEL[0][1] - 26} textAnchor="middle" fontSize="10" fill="#a01414" fontWeight={700}>लग्न</text>}
-          <PlanetStack x={N_LABEL[i][0]} y={N_LABEL[i][1] + (i === 0 ? 4 : 0)} items={h.planets} />
-        </g>
-      ))}
+      {c.houses.map((h, i) => {
+        const items = [...(i === 0 ? [{ name: "As", text: `As ${c.asc.degree}`, color: "#a01414" }] : []), ...h.planets.map((p) => ({ name: p.name, text: `${abbr(p)} ${p.degree}`, color: p.color }))];
+        const lay = layoutHouse(h.house, items.length, 66, 20);
+        return (
+          <g key={h.house} textAnchor="middle" dominantBaseline="central">
+            <text x={HOUSE_NUMBER_POS[i][0]} y={HOUSE_NUMBER_POS[i][1]} fontSize="13" fontWeight={600} fill="#7a6a55">{h.sign + 1}</text>
+            {items.map((p, j) => <text key={p.name} x={lay.pos[j][0]} y={lay.pos[j][1]} fontSize={13.5 * lay.scale} fontWeight={700} fill={p.color}>{p.text}</text>)}
+          </g>
+        );
+      })}
     </svg>
   );
 }
@@ -59,7 +53,7 @@ const S_CELL: Record<number, [number, number]> = { 11: [0, 0], 0: [1, 0], 1: [2,
 export function SouthChart({ c }: { c: VargaChartData }) {
   const W = 100;
   return (
-    <svg viewBox="-4 -4 408 408" className="mx-auto block w-full max-w-[420px]" role="img" aria-label={`${c.title} — दक्षिण भारतीय चार्ट`}>
+    <svg viewBox="-4 -4 408 408" className="mx-auto block w-full max-w-[420px]" role="img" aria-label={`${c.title} — South Indian chart`}>
       <rect x="0" y="0" width="400" height="400" fill="#fffdf8" stroke="#a01414" strokeWidth="2" />
       {Object.entries(S_CELL).map(([s, [cx, cy]]) => {
         const sign = Number(s);
@@ -71,11 +65,11 @@ export function SouthChart({ c }: { c: VargaChartData }) {
             <rect x={x} y={y} width={W} height={W} fill="none" stroke="#a01414" strokeWidth="1.5" />
             {sign === c.ascSign && <line x1={x} y1={y} x2={x + 22} y2={y + 22} stroke="#a01414" strokeWidth="1.5" />}
             <text x={x + W - 6} y={y + 13} textAnchor="end" fontSize="10" fill="#7a6a55">{sign + 1}</text>
-            {sign === c.ascSign && <text x={x + 5} y={y + 13} fontSize="10" fill="#a01414" fontWeight={700}>लग्न</text>}
+            {sign === c.ascSign && <text x={x + 5} y={y + 13} fontSize="10" fill="#a01414" fontWeight={700}>As</text>}
             <text x={x + W / 2} y={y + 36} textAnchor="middle" fontSize="13" fontWeight={700}>
-              {items.map((p, i) => <tspan key={p.name} x={x + W / 2 + (items.length > 3 ? (i % 2 ? 16 : -16) : 0)} dy={i === 0 ? 0 : items.length > 3 ? (i % 2 ? 0 : 16) : 16} fill={p.color}>{p.abbr}</tspan>)}
+              {items.map((p, i) => <tspan key={p.name} x={x + W / 2 + (items.length > 3 ? (i % 2 ? 16 : -16) : 0)} dy={i === 0 ? 0 : items.length > 3 ? (i % 2 ? 0 : 16) : 16} fill={p.color}>{abbr(p)}</tspan>)}
             </text>
-            <title>{`${RASHIS[sign]} — भाव ${house}`}</title>
+            <title>{`${signEn(RASHIS[sign])} — house ${house}`}</title>
           </g>
         );
       })}
@@ -132,15 +126,15 @@ function VargaModal({ chart, onClose }: { chart: VargaChartData; onClose: () => 
                 <tbody>
                   <tr className="bg-[#faf6ee]">
                     <th scope="row" className="border border-[#1f4e79]/15 px-2 py-1.5 text-left font-bold">Ascendant</th>
-                    <td className="border border-[#1f4e79]/15 px-2 py-1.5">{RASHIS[chart.ascSign]}</td>
+                    <td className="border border-[#1f4e79]/15 px-2 py-1.5">{signEn(RASHIS[chart.ascSign])}</td>
                     <td className="border border-[#1f4e79]/15 px-2 py-1.5">1</td>
                     <td className="border border-[#1f4e79]/15 px-2 py-1.5 font-mono">{chart.asc.degree}</td>
                     <td className="border border-[#1f4e79]/15 px-2 py-1.5">{chart.asc.nakshatra}</td>
                   </tr>
                   {chart.planets.map((p) => (
                     <tr key={p.name}>
-                      <th scope="row" className="border border-[#1f4e79]/15 px-2 py-1.5 text-left font-bold" style={{ color: p.color }}>{p.name}</th>
-                      <td className="border border-[#1f4e79]/15 px-2 py-1.5">{RASHIS[p.sign]}</td>
+                      <th scope="row" className="border border-[#1f4e79]/15 px-2 py-1.5 text-left font-bold" style={{ color: p.color }}>{toEnglish(p.name)}</th>
+                      <td className="border border-[#1f4e79]/15 px-2 py-1.5">{signEn(RASHIS[p.sign])}</td>
                       <td className="border border-[#1f4e79]/15 px-2 py-1.5">{p.house}</td>
                       <td className="border border-[#1f4e79]/15 px-2 py-1.5 font-mono">{p.degree}</td>
                       <td className="border border-[#1f4e79]/15 px-2 py-1.5">{p.nakshatra}</td>
@@ -175,7 +169,7 @@ export function VargaCharts({ kundali, included, onIncludedChange, footer }: { k
         <h3 id="varga-heading" className="text-xl font-extrabold text-[#8a2020]">Charts to print in PDF</h3>
         <span className="shrink-0 text-xs text-ink/50">{SHODASHAVARGA.length} divisional charts</span>
       </div>
-      <p className="mb-3 text-xs text-ink/55">Tick a chart to add it to the PDF report (D1 and D9 are always included). Click a chart name to view it.</p>
+      <p className="mb-3 text-xs text-ink/55">Tick a chart to add it to the PDF report and to the charts shown above (D1 and D9 are always included). Click a chart name to view it.</p>
       {!ready && <p className="mb-2 text-xs text-ink/45">Charts become available once the birth details are filled.</p>}
       <ul className="grid grid-cols-1 gap-2 min-[420px]:grid-cols-2 sm:grid-cols-3">
         {SHODASHAVARGA.map((code) => {

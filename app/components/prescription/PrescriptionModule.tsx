@@ -2,9 +2,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { CITIES } from "@/lib/calculators";
-import { PLANETS, MISC_REMEDY_CATEGORY, DEFAULT_PAD_SECTIONS, DEFAULT_PAD_LABELS, resolveLabel, type PadSection, type PadLabel, type Anushthan, type GemGrade, type CaratOption } from "@/lib/cms";
-import { generatePrescriptionPdf, preloadPdfAssets, downloadPdf, type PrescriptionPdfData } from "@/lib/prescriptionPad/generatePdf";
+import { cityByName, resolvePlace, validPlace, type Place } from "@/lib/place";
+import { PlaceSearch } from "./PlaceSearch";
+import { PLANETS, MISC_REMEDY_CATEGORY, DEFAULT_PAD_SECTIONS, DEFAULT_PAD_LABELS, type PadSection, type PadLabel, type Anushthan, type GemGrade, type CaratOption } from "@/lib/cms";
+import { generatePrescriptionPdf, preloadPdfAssets, downloadPdf, type PdfVariant, type PrescriptionPdfData } from "@/lib/prescriptionPad/generatePdf";
 import { toHindi } from "@/lib/prescriptionPad/hindi";
 import { computeFullDasha, RASHIS, type MahaDasha } from "@/lib/vedic";
 import { RichNoteEditor } from "./RichNoteEditor";
@@ -12,7 +13,7 @@ import { richToPlain, richToSafeHtml } from "@/lib/prescriptionPad/richText";
 import { KundaliMilan } from "./KundaliMilan";
 import { BirthChildKundali } from "./BirthChildKundali";
 import { VargaCharts, PDF_ALWAYS } from "./VargaCharts";
-import type { VargaCode } from "@/lib/varga";
+import { VARGA_NAMES, type VargaCode } from "@/lib/varga";
 import { buildVargaChart } from "@/lib/vargaChart";
 import { vargaLongitude } from "@/lib/varga";
 import { SidebarContent, MobileMenu } from "./PadNav";
@@ -73,11 +74,10 @@ function parseDMY(str: string): string {
 
 /* ---------------- letterhead + footer (page banners + print) ----------------
    Every line is admin-editable via the padLabels collection (resolver `L`). */
-type LabelFn = (key: string, fallback: string) => string;
 
 /* ---------------- main ---------------- */
 /** Optional deep-link values (from the dashboard) that pre-fill the pad on first load. */
-export type PadInitial = { view?: "milan" | "birth"; name?: string; gender?: string; dob?: string; tob?: string; place?: string; records?: boolean; open?: string };
+export type PadInitial = { view?: "milan" | "birth"; name?: string; gender?: string; dob?: string; tob?: string; place?: string; location?: Place; records?: boolean; open?: string };
 
 export function PrescriptionPad({ initial }: { initial?: PadInitial } = {}) {
   const [view, setView] = useState<"rx" | "milan" | "birth">(initial?.view ?? "rx");
@@ -93,7 +93,6 @@ export function PrescriptionPad({ initial }: { initial?: PadInitial } = {}) {
   const [anuQuery, setAnuQuery] = useState("");
   const [remedyCats, setRemedyCats] = useState<{ key: string; title: string; enabled?: boolean }[]>([]);
   const [padLabels, setPadLabels] = useState<PadLabel[]>(DEFAULT_PAD_LABELS);
-  const L = useCallback((key: string, fallback: string) => resolveLabel(padLabels, key, fallback), [padLabels]);
 
   const [patientName, setPatientName] = useState(initial?.name ?? "");
   const [mobile, setMobile] = useState("");
@@ -109,14 +108,14 @@ export function PrescriptionPad({ initial }: { initial?: PadInitial } = {}) {
   const [dosha, setDosha] = useState("");
   const [yog, setYog] = useState("");
 
-  const [placeCoords, setPlaceCoords] = useState<{ lat: number; lon: number; tzone: number } | null>(null);
+  /** exact birth location; null until a place is chosen from the list */
+  const [loc, setLoc] = useState<Place | null>(initial?.location ?? cityByName(initial?.place ?? "Lucknow"));
   const [chart, setChart] = useState<string | null>(null);
   const [gochar, setGochar] = useState<string | null>(null);
   const [gocharPlanets, setGocharPlanets] = useState<{ name: string; rashi: string; house: number; degree: string; lon?: number; nakshatra: string; retrograde: boolean; color: string }[] | null>(null);
   const [kundali, setKundali] = useState<unknown>(null);
   const [kundaliState, setKundaliState] = useState<"idle" | "loading" | "done" | "error">("idle");
   const [zoom, setZoom] = useState(false);
-  const [gocharZoom, setGocharZoom] = useState(false);
   const [pdfVargas, setPdfVargas] = useState<VargaCode[]>(PDF_ALWAYS);
   const [fullDasha, setFullDasha] = useState<MahaDasha[] | null>(null);
   const [expandedMaha, setExpandedMaha] = useState<Record<string, boolean>>({});
@@ -132,7 +131,7 @@ export function PrescriptionPad({ initial }: { initial?: PadInitial } = {}) {
    *  auto-fill must NEVER overwrite these, so manual corrections stick + save. */
   const manualDasha = useRef<Record<string, boolean>>({});
   // Varshphal (solar-return) chart: age is prefilled with the current age, astrologer can change it
-  type VarshphalData = { year: number; age: number; date: string; kundali: { asc_rashi: number; planets: KPlanet[] } };
+  type VarshphalData = { year: number; age: number; date: string; kundali: { asc_rashi: number; ascendant_lon?: number; planets: KPlanet[] } };
   const [vp, setVp] = useState<VarshphalData | null>(null);
   const [vpAge, setVpAge] = useState("");
   const [vpCur, setVpCur] = useState("");
@@ -154,9 +153,9 @@ export function PrescriptionPad({ initial }: { initial?: PadInitial } = {}) {
   const [navOpen, setNavOpen] = useState(false); // mobile: left menu
   // Share the patient's birth details with the Chart / Yog / Dasha / Dosha / Ashtakvarg pages
   useEffect(() => {
-    if (!dob || !tob || !place) return;
-    try { localStorage.setItem("tathastu_astro_birth_v1", JSON.stringify({ dob, tob, place, custom: false, lat: "", lon: "", tzone: "5.5" })); } catch { /* storage unavailable */ }
-  }, [dob, tob, place]);
+    if (!dob || !tob || !loc) return;
+    try { localStorage.setItem("tathastu_astro_birth_v1", JSON.stringify({ dob, tob, place, custom: false, lat: loc ? String(loc.lat) : "", lon: loc ? String(loc.lon) : "", tzone: "5.5", tz: loc?.tz })); } catch { /* storage unavailable */ }
+  }, [dob, tob, place, loc]);
   const [portal, setPortal] = useState<HTMLElement | null>(null);
   useEffect(() => setPortal(document.getElementById("print-portal")), []);
   useEffect(() => { preloadPdfAssets(); }, []); // warm font + letterhead so PDF is instant
@@ -187,18 +186,24 @@ export function PrescriptionPad({ initial }: { initial?: PadInitial } = {}) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // a deep link that carries only a place name → look its coordinates up once
+  useEffect(() => {
+    if (loc || !initial?.place || initial.open) return;
+    const name = initial.place;
+    resolvePlace(name).then((p) => { if (p) setLoc((cur) => cur ?? p); });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // new birth details → go back to the current-age Varshphal
-  useEffect(() => { vpManual.current = false; }, [dob, tob, place]);
+  useEffect(() => { vpManual.current = false; }, [dob, tob, loc]);
 
   // Varshphal age changed by the astrologer → recompute only the Varshphal chart
   useEffect(() => {
-    if (!vpManual.current || !dob || !tob || !place.trim()) return;
+    if (!vpManual.current || !dob || !tob || !loc) return;
     const a = Math.round(Number(vpAge));
     if (!Number.isFinite(a) || a < 1 || a > 120) return;
-    const city = CITIES.find((x) => x.name.toLowerCase() === place.toLowerCase());
-    const coords = placeCoords || (city ? { lat: city.lat, lon: city.lon, tzone: city.tzone } : null);
     const t = setTimeout(() => {
-      fetch("/api/kundli", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dob, tob, place, lat: coords?.lat, lon: coords?.lon, tzone: coords?.tzone, vpAge: a }) })
+      fetch("/api/kundli", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dob, tob, place, lat: loc.lat, lon: loc.lon, tz: loc.tz, vpAge: a }) })
         .then((r) => r.json())
         .then((j) => { if (j.ok && j.varshphal) setVp(j.varshphal); })
         .catch(() => {});
@@ -210,22 +215,18 @@ export function PrescriptionPad({ initial }: { initial?: PadInitial } = {}) {
   // auto-generate Kundali + auto-fill dasha once birth date + time are present
   useEffect(() => {
     if (!dob || !tob) return;
-    // जन्म स्थान खाली कर दिया गया — पुरानी/गलत कुंडली दिखाने के बजाय साफ कर दें और रुक जाएं।
-    if (!place.trim()) {
-      setChart(null); setGochar(null); setKundali(null); setKundaliState("idle");
-      return;
-    }
-    const city = CITIES.find((x) => x.name.toLowerCase() === place.toLowerCase());
-    const coords = placeCoords || (city ? { lat: city.lat, lon: city.lon, tzone: city.tzone } : null);
+    if (!loc) return; // the place box asks to choose from the list
+    let live = true; // a slow answer for the previous place must never replace the new chart
     setKundaliState("loading");
     const t = setTimeout(() => {
-      fetch("/api/kundli", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dob, tob, place, lat: coords?.lat, lon: coords?.lon, tzone: coords?.tzone, vpAge: vpManual.current ? Number(vpAgeRef.current) : undefined }) })
+      fetch("/api/kundli", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dob, tob, place, lat: loc.lat, lon: loc.lon, tz: loc.tz, vpAge: vpManual.current ? Number(vpAgeRef.current) : undefined }) })
         .then((r) => r.json())
         .then((j) => {
+          if (!live) return;
           if (j.ok) {
             setVp(j.varshphal || null);
             if (j.varshphal && !vpManual.current) { setVpAge(String(j.varshphal.age)); setVpCur(String(j.varshphal.age)); }
-            setChart(j.chart); setGochar(j.gochar || null); setGocharPlanets(j.gocharPlanets || null); setKundali(j.kundali); setKundaliState("done");
+            setChart(j.chart); setGochar(j.gochar || null); setGocharPlanets(j.gocharPlanets || null); setKundali({ ...j.kundali, place: loc }); setKundaliState("done");
             // reset chart selector to D1
             // Compute full Vimshottari dasha tree (client-side, no extra API call)
             const kk2 = j.kundali as { planets?: { name: string; lon: number }[] };
@@ -234,7 +235,7 @@ export function PrescriptionPad({ initial }: { initial?: PadInitial } = {}) {
             if (moonLon >= 0) {
               const [yy, mm2, dd] = dob.split("-").map(Number);
               const [hh2, mn2] = tob.split(":").map(Number);
-              const birthDate = new Date(Date.UTC(yy, mm2 - 1, dd, hh2 || 0, mn2 || 0) - 5.5 * 3600000);
+              const birthDate = new Date(Date.UTC(yy, mm2 - 1, dd, hh2 || 0, mn2 || 0) - Number(j.tzone) * 3600000);
               const fd = computeFullDasha(moonLon, birthDate);
               setFullDasha(fd);
               setExpandedMaha({}); setExpandedAntar({});
@@ -263,10 +264,17 @@ export function PrescriptionPad({ initial }: { initial?: PadInitial } = {}) {
             if (kk?.yogStr && !m.yog) setYog(kk.yogStr);
           } else setKundaliState("error");
         })
-        .catch(() => setKundaliState("error"));
+        .catch(() => { if (live) setKundaliState("error"); });
     }, 350);
-    return () => clearTimeout(t);
-  }, [dob, tob, place, placeCoords]);
+    return () => { live = false; clearTimeout(t); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dob, tob, loc]);
+
+  /** Typing a new place removes the old chart at once, so it can never be printed for the wrong town. */
+  const onPlaceChange = (text: string, p: Place | null) => {
+    setPlace(text); setLoc(p);
+    if (!p) { setChart(null); setGochar(null); setGocharPlanets(null); setKundali(null); setFullDasha(null); setVp(null); setKundaliState("idle"); }
+  };
 
   /** Birth date field: mask keystrokes as DD/MM/YYYY, commit to ISO `dob` only once complete & valid. */
   const onDobChange = (raw: string) => {
@@ -335,6 +343,7 @@ export function PrescriptionPad({ initial }: { initial?: PadInitial } = {}) {
    *  show the identical figure, unaffected by later Admin price changes. Falls
    *  back to a live calc only for a row that hasn't been snapshotted yet. */
   const gemPrice = useCallback((g: Gem): string => {
+    if (!g.stone) return ""; // Rudraksha-only row
     const n = typeof g.price === "number" && g.price > 0 ? g.price : calcGemPriceNumber(g);
     return n > 0 ? `₹${n.toLocaleString("en-IN")}` : "";
   }, [calcGemPriceNumber]);
@@ -355,8 +364,8 @@ export function PrescriptionPad({ initial }: { initial?: PadInitial } = {}) {
     setGems((gs) => gs.map((g, idx) => {
       if (idx !== i) return g;
       const next: Gem = d
-        ? { planet, stone: d.stone, weight: d.weight, metal: d.metal, finger: d.finger, day: d.day, rudraksha: "", carat: g.carat || "", grade: g.grade || "", rateA: d.rateA, rateB: d.rateB, rateC: d.rateC, rates: d.rates || [] }
-        : { ...blankGem(planet), carat: g.carat || "", grade: g.grade || "" };
+        ? { planet, stone: d.stone, weight: d.weight, metal: d.metal, finger: d.finger, day: d.day, rudraksha: g.rudraksha || "", carat: g.carat || "", grade: g.grade || "", rateA: d.rateA, rateB: d.rateB, rateC: d.rateC, rates: d.rates || [] }
+        : { ...blankGem(planet), rudraksha: g.rudraksha || "", carat: g.carat || "", grade: g.grade || "" };
       const price = calcGemPriceNumber(next);
       return { ...next, price: price > 0 ? price : undefined };
     }));
@@ -393,15 +402,21 @@ export function PrescriptionPad({ initial }: { initial?: PadInitial } = {}) {
   };
 
   const resetAll = () => {
-    setPatientName(""); setMobile(""); setGender(""); setDob(""); setDobText(""); setTob(""); setPlace("Lucknow"); setPlaceCoords(null);
+    setPatientName(""); setMobile(""); setGender(""); setDob(""); setDobText(""); setTob(""); setPlace("Lucknow"); setLoc(cityByName("Lucknow")); setVp(null); setFullDasha(null);
     setMahadasha(""); setAntardasha(""); setPratyantar(""); setDosha(""); setYog("");
     manualDasha.current = {}; // new patient → auto-fill is free to populate again
     setChart(null); setGochar(null); setGocharPlanets(null); setKundali(null); setKundaliState("idle");
     setRows([emptyRow()]); setGems([blankGem()]); setAnushthanRows([]); setAnuQuery(""); setNotes(""); setSavedId(null);
   };
 
+  const placeOf = useRef("");
   const load = (c: Consultation) => {
-    setPatientName(c.patientName); setMobile(c.mobile); setGender(c.gender); setDob(c.dob); setDobText(fmtDMY(c.dob)); setTob(c.tob); setPlace(c.place || "Lucknow");
+    setPatientName(c.patientName); setMobile(c.mobile); setGender(c.gender); setDob(c.dob); setDobText(fmtDMY(c.dob)); setTob(c.tob);
+    const name = c.place || "Lucknow";
+    const saved = validPlace((c.kundali as { place?: unknown } | null)?.place);
+    const known = saved && saved.label === name ? saved : cityByName(name);
+    setPlace(name); setLoc(known); placeOf.current = c.id;
+    if (!known) resolvePlace(name).then((p) => { if (p && placeOf.current === c.id) setLoc((cur) => cur ?? p); }); // older record: only the name was saved
     setMahadasha(c.mahadasha); setAntardasha(c.antardasha); setPratyantar(c.pratyantar); setDosha(c.dosha); setYog(c.yog);
     // saved values are authoritative — lock them so the kundli refetch (triggered
     // by setDob/setTob/setPlace above) can't overwrite what was saved.
@@ -414,7 +429,7 @@ export function PrescriptionPad({ initial }: { initial?: PadInitial } = {}) {
     if (!patientName.trim()) { alert("ग्राहक का नाम ज़रूरी है।"); return null; }
     setSaving(true);
     try {
-      const body = JSON.stringify({ patientName, mobile, gender, dob, tob, place, astrologer, mahadasha, antardasha, pratyantar, dosha, yog, kundali, rows, gemstones: gems.filter((g) => g.stone), anushthan: anushthanRows, notes });
+      const body = JSON.stringify({ patientName, mobile, gender, dob, tob, place, astrologer, mahadasha, antardasha, pratyantar, dosha, yog, kundali, rows, gemstones: gems.filter((g) => g.stone || g.rudraksha), anushthan: anushthanRows, notes });
       // once a record already has an id, update it in place — every later Save/Share
       // click on the same visit should NOT create a new duplicate entry
       const url = savedId ? `/api/prescriptions?id=${encodeURIComponent(savedId)}` : "/api/prescriptions";
@@ -434,6 +449,13 @@ export function PrescriptionPad({ initial }: { initial?: PadInitial } = {}) {
 
   // Coordinate-accurate PDF (matches the physical pad). One click = one PDF.
   const [pdfBusy, setPdfBusy] = useState<"digital" | "print" | null>(null);
+  const [pdfMenu, setPdfMenu] = useState<"digital" | "print" | null>(null); // open Save / Print choice
+  useEffect(() => {
+    if (!pdfMenu) return;
+    const close = (e: Event) => { if (e instanceof KeyboardEvent ? e.key === "Escape" : !(e.target as Element | null)?.closest?.("[data-pdf-menu]")) setPdfMenu(null); };
+    document.addEventListener("mousedown", close); document.addEventListener("keydown", close);
+    return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", close); };
+  }, [pdfMenu]);
 
   /** Extra data for the full report PDF: planet table, D1/D9 (+ ticked vargas) charts, Vimshottari table. */
   const buildReportExtras = (): Partial<PrescriptionPdfData> => {
@@ -453,7 +475,7 @@ export function PrescriptionPad({ initial }: { initial?: PadInitial } = {}) {
     const mkVarga = (code: VargaCode) => {
       const v = buildVargaChart(kin, code);
       return {
-        title: `${v.title}`,
+        title: code === "D1" ? "D1 Birth Chart" : code === "D9" ? "D9 Navamsha Chart" : `${code} ${VARGA_NAMES[code]} Chart`,
         ascSign: v.ascSign,
         planets: v.planets.map((p) => ({ name: p.name, abbr: p.abbr, house: p.house, degree: Math.floor(Number.parseInt(p.degree, 10) || 0), retro: code === "D1" && retroSet.has(p.name) })),
       };
@@ -468,7 +490,7 @@ export function PrescriptionPad({ initial }: { initial?: PadInitial } = {}) {
     if (moon) {
       const moonSign = Math.floor((((moon.lon % 360) + 360) % 360) / 30);
       charts.push({
-        title: "चन्द्र कुण्डली (Moon Chart)",
+        title: "Moon Chart",
         ascSign: moonSign,
         planets: k.planets.map((p) => ({
           name: p.name, abbr: p.abbr,
@@ -480,9 +502,9 @@ export function PrescriptionPad({ initial }: { initial?: PadInitial } = {}) {
     }
 
     // Varshphal (solar-return) chart: computed by /api/kundli for the current Varshphal year.
-        if (vp?.kundali?.planets?.length) {
+    if (vp?.kundali?.planets?.length) {
       charts.push({
-        title: `वर्षफल कुण्डली (${vp.year}, आयु ${vp.age})`,
+        title: `Annual Chart (${vp.year}, Age ${vp.age})`,
         ascSign: vp.kundali.asc_rashi,
         planets: vp.kundali.planets.map((p) => ({
           name: p.name, abbr: p.abbr, house: p.house,
@@ -497,7 +519,7 @@ export function PrescriptionPad({ initial }: { initial?: PadInitial } = {}) {
     const dashaTable = (fullDasha ?? []).map((md) => ({
       lord: md.lord, from: f2(md.start), to: f2(md.end), years: Math.round((md.end.getTime() - md.start.getTime()) / (365.25 * 86400000)), current: md.status === "current",
     }));
-    return { lagna: k.ascendant, moonSign: k.sign, nakshatra: k.nakshatra ? `${k.nakshatra}${k.charan ? ` (पाद ${k.charan})` : ""}` : undefined, planetTable, charts, dashaTable };
+    return { lagna: k.ascendant, moonSign: k.sign, nakshatra: k.nakshatra ? `${k.nakshatra}${k.charan ? ` (Pada ${k.charan})` : ""}` : undefined, planetTable, charts, dashaTable };
   };
 
   const buildPdfData = useCallback((): PrescriptionPdfData => {
@@ -512,53 +534,40 @@ export function PrescriptionPad({ initial }: { initial?: PadInitial } = {}) {
       // truth) — the PDF's house-number labels must never be recalculated separately.
       ascRashi: (kundali as { asc_rashi?: number } | null)?.asc_rashi ?? 0,
       remedyRows: rows.filter((r) => r.planet).map((r) => ({ planet: r.planet, remedyLines: r.remedies.map((x) => remedyLine(r, x)), notes: r.notes })),
-      gemRows: gems.filter((g) => g.stone).map((g) => ({ ...g, price: gemPrice(g) })),
+      gemRows: gems.filter((g) => g.stone || g.rudraksha).map((g) => ({ ...g, price: gemPrice(g) })),
       sections: padSections,
       anushthanRows,
-      labels: {
-        plabel_name: L("plabel_name", "नाम"),
-        plabel_yajman: L("plabel_yajman", "यजमान"),
-        plabel_mobile: L("plabel_mobile", "मोबाइल"),
-        plabel_gender: L("plabel_gender", "लिंग"),
-        plabel_birth: L("plabel_birth", "जन्म"),
-        plabel_place: L("plabel_place", "स्थान"),
-        plabel_date: L("plabel_date", "दिनांक"),
-        label_mahadasha: L("label_mahadasha", "महादशा"),
-        label_antardasha: L("label_antardasha", "अन्तर्दशा"),
-        label_pratyantar: L("label_pratyantar", "प्र० दशा"),
-        label_dosha: L("label_dosha", "दोष"),
-        label_yog: L("label_yog", "योग"),
-        heading_kundali: L("heading_kundali", "लग्न कुण्डली"),
-        heading_remedies: L("heading_remedies", "ग्रह उपाय"),
-        heading_gemstones: L("heading_gemstones", "रत्न"),
-      },
+      // only headings the admin has really renamed; the built-in ones print in English
+      labels: Object.fromEntries(padLabels.filter((l) => l.enabled !== false && l.title && l.title !== DEFAULT_PAD_LABELS.find((d) => d.key === l.key)?.title).map((l) => [l.key, l.title])),
       notes,
     };
-  }, [patientName, mobile, gender, dob, tob, place, now, astrologer, mahadasha, antardasha, pratyantar, dosha, yog, kPlanets, kundali, rows, gems, gemPrice, padSections, anushthanRows, L, notes, pdfVargas, fullDasha]);
+  }, [patientName, mobile, gender, dob, tob, place, now, astrologer, mahadasha, antardasha, pratyantar, dosha, yog, kPlanets, kundali, rows, gems, gemPrice, padSections, anushthanRows, padLabels, notes, pdfVargas, fullDasha, vp]);
 
-  /** तथास्तु ज्योतिषालय — ज्योतिष परामर्श - {PatientName}.pdf */
-  const pdfFileName = useCallback(() => {
-    const name = (patientName || "ग्राहक").trim().replace(/[\\/:*?"<>|]/g, "");
-    return `Vedic Divine Astro - ${name}.pdf`;
+  /** Vedic Divine Astro - {Client}.pdf */
+  const pdfFileName = useCallback((variant: PdfVariant = "full") => {
+    const name = (patientName || "Client").trim().replace(/[\\/:*?"<>|]/g, "");
+    return `Vedic Divine Astro - ${name}${variant === "remedies" ? " - Remedies" : ""}.pdf`;
   }, [patientName]);
 
-  const downloadDigitalPdf = async () => {
+  const downloadDigitalPdf = async (variant: PdfVariant) => {
+    setPdfMenu(null);
     if (pdfBusy) return;
     setPdfBusy("digital");
     try {
-      const blob = await generatePrescriptionPdf(buildPdfData(), "digital");
-      downloadPdf(blob, pdfFileName());
+      const blob = await generatePrescriptionPdf(buildPdfData(), "digital", variant);
+      downloadPdf(blob, pdfFileName(variant));
     } catch (err) {
       alert(`PDF नहीं बन सकी: ${err instanceof Error ? err.message : String(err)}`);
     } finally { setPdfBusy(null); }
   };
 
-  const openPrintPdf = async () => {
+  const openPrintPdf = async (variant: PdfVariant) => {
+    setPdfMenu(null);
     if (pdfBusy) return;
     setPdfBusy("print");
     const tab = window.open("", "_blank"); // opened in the click so it's not popup-blocked
     try {
-      const blob = await generatePrescriptionPdf(buildPdfData(), "print");
+      const blob = await generatePrescriptionPdf(buildPdfData(), "print", variant);
       const url = URL.createObjectURL(blob);
       if (tab) tab.location.href = url; else window.open(url, "_blank");
     } catch (err) {
@@ -596,7 +605,7 @@ export function PrescriptionPad({ initial }: { initial?: PadInitial } = {}) {
     if (antardasha) L.push(`अन्तर्दशा: ${antardasha}`);
     const rem = rows.filter((r) => r.planet && r.remedies.length).map((r) => `${r.planet}: ${r.remedies.map((x) => remedyLine(r, x)).join(", ")}`);
     if (rem.length) { L.push("*उपाय:*"); rem.forEach((x) => L.push("• " + x)); }
-    const gem = gems.filter((g) => g.stone).map((g) => `${g.planet} → ${g.stone} (${g.weight}, ${g.finger})${gemPrice(g) ? ` — ${gemPrice(g)}` : ""}`);
+    const gem = gems.filter((g) => g.stone || g.rudraksha).map((g) => [g.stone && `${g.planet} → ${g.stone} (${g.weight}, ${g.finger})${gemPrice(g) ? ` — ${gemPrice(g)}` : ""}`, g.rudraksha && `${g.stone ? "" : `${g.planet} → `}रुद्राक्ष: ${g.rudraksha}`].filter(Boolean).join(" · "));
     if (gem.length) { L.push("*रत्न:*"); gem.forEach((x) => L.push("• " + x)); }
     if (notes) L.push(`टिप्पणी: ${richToPlain(notes)}`);
     if (link) L.push(`\n📄 पूरी रिपोर्ट देखें/डाउनलोड करें:\n${link}`);
@@ -634,21 +643,10 @@ export function PrescriptionPad({ initial }: { initial?: PadInitial } = {}) {
     window.location.href = `mailto:?subject=${encodeURIComponent(`ज्योतिष परामर्श — ${patientName || "ग्राहक"}`)}&body=${encodeURIComponent(shareText(link))}`;
   };
 
-  /** Geocode a place name using Nominatim (free, no key needed), fallback for cities not in CITIES list */
-  const geocodePlace = async (placeName: string) => {
-    const city = CITIES.find((x) => x.name.toLowerCase() === placeName.toLowerCase());
-    if (city) { setPlaceCoords({ lat: city.lat, lon: city.lon, tzone: 5.5 }); return; }
-    try {
-      const r = await fetch(`https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(placeName + " India")}&format=json&limit=1&countrycodes=in`, { headers: { "Accept-Language": "en" } });
-      const j = await r.json();
-      if (Array.isArray(j) && j.length > 0) {
-        setPlaceCoords({ lat: parseFloat(j[0].lat), lon: parseFloat(j[0].lon), tzone: 5.5 });
-      }
-    } catch { /* ignore geocode failure — server will fall back to Lucknow */ }
-  };
-
   /* ================= redesign: screen-only state + helpers (no effect on PDF/print/save) ================= */
-  type ChartView = "D1" | "D9" | "Gochar" | "Varshphal";
+  type ChartView = VargaCode | "Moon" | "Gochar" | "Varshphal";
+  const [shown, setShown] = useState<ChartView[]>(["D1", "D9", "Moon", "Varshphal"]); // visible side by side
+  const [perRow, setPerRow] = useState<2 | 3>(2);
   const [chartView, setChartView] = useState<ChartView>("D1");
   const [aspectSel, setAspectSel] = useState<AspectPlanet | null>(null);
   const [activeCat, setActiveCat] = useState("");
@@ -669,38 +667,47 @@ export function PrescriptionPad({ initial }: { initial?: PadInitial } = {}) {
     const tt = t >= 108000 ? 107999 : t;
     return `${Math.floor(tt / 3600)}°${String(Math.floor((tt % 3600) / 60)).padStart(2, "0")}'${String(tt % 60).padStart(2, "0")}"`;
   };
-  const aspectViews = useMemo<Record<ChartView, AspectChartData | null>>(() => {
+  const aspectViews = useMemo<Partial<Record<ChartView, AspectChartData | null>>>(() => {
     const k = kundali as { asc_rashi?: number; ascendant_lon?: number; planets?: KPlanet[] } | null;
     const ok = !!k && Array.isArray(k.planets) && k.planets.length > 0 && typeof k.asc_rashi === "number";
     const mine = (ps: { name: string; color?: string; house: number; deg?: string; retro?: boolean }[]) => ps.map((p) => ({ name: p.name, color: p.color, house: p.house, deg: p.deg, retro: p.retro }));
-    let d9: AspectChartData | null = null;
-    if (ok && typeof k!.ascendant_lon === "number") {
+    const varga = (code: VargaCode): AspectChartData | null => {
+      if (!ok || typeof k!.ascendant_lon !== "number") return null;
       try {
-        const v = buildVargaChart({ ascendant_lon: k!.ascendant_lon, planets: k!.planets!.map((p) => ({ name: p.name, abbr: p.abbr, color: p.color, lon: p.lon })) }, "D9");
+        const v = buildVargaChart({ ascendant_lon: k!.ascendant_lon, planets: k!.planets!.map((p) => ({ name: p.name, abbr: p.abbr, color: p.color, lon: p.lon })) }, code);
         const lonOf = new Map(k!.planets!.map((p) => [p.name, p.lon]));
-        d9 = {
+        return {
           ascSign: v.ascSign,
-          ascDeg: fmtDMS(vargaLongitude(k!.ascendant_lon, "D9")),
-          planets: mine(v.planets.map((p) => ({ name: p.name, color: p.color, house: p.house, deg: fmtDMS(vargaLongitude(lonOf.get(p.name) ?? 0, "D9")) }))),
+          ascDeg: fmtDMS(vargaLongitude(k!.ascendant_lon, code)),
+          planets: mine(v.planets.map((p) => ({ name: p.name, color: p.color, house: p.house, deg: fmtDMS(vargaLongitude(lonOf.get(p.name) ?? 0, code)) }))),
         };
-      } catch { d9 = null; }
-    }
+      } catch { return null; }
+    };
+    const moonP = ok ? k!.planets!.find((p) => p.name === "चंद्र") : undefined;
+    const extra = Object.fromEntries(pdfVargas.filter((c) => !PDF_ALWAYS.includes(c)).map((c) => [c, varga(c)]));
     return {
+      ...extra,
       D1: ok ? { ascSign: k!.asc_rashi!, ascDeg: typeof k!.ascendant_lon === "number" ? fmtDMS(k!.ascendant_lon) : undefined, planets: mine(k!.planets!.map((p) => ({ name: p.name, color: p.color, house: p.house, deg: fmtDMS(p.lon), retro: !!p.retro }))) } : null,
-      D9: d9,
+      D9: varga("D9"),
+      // same planets, houses counted from the Moon sign
+      Moon: moonP ? { ascSign: moonP.rashi, ascDeg: typeof k!.ascendant_lon === "number" ? fmtDMS(k!.ascendant_lon) : undefined, ascHouse: ((k!.asc_rashi! - moonP.rashi + 12) % 12) + 1, planets: mine(k!.planets!.map((p) => ({ name: p.name, color: p.color, house: ((p.rashi - moonP.rashi + 12) % 12) + 1, deg: fmtDMS(p.lon), retro: !!p.retro }))) } : null,
       // transits are framed on the natal lagna (same as the existing Gochar image)
       Gochar: ok && gocharPlanets?.length ? { ascSign: k!.asc_rashi!, planets: mine(gocharPlanets.map((p) => ({ name: p.name, color: p.color, house: p.house, deg: typeof p.lon === "number" ? fmtDMS(p.lon) : p.degree, retro: p.retrograde }))), ascDeg: typeof k!.ascendant_lon === "number" ? fmtDMS(k!.ascendant_lon) : undefined } : null,
-      Varshphal: vp?.kundali?.planets?.length ? { ascSign: vp.kundali.asc_rashi, planets: mine(vp.kundali.planets.map((p) => ({ name: p.name, color: p.color, house: p.house, deg: fmtDMS(p.lon), retro: !!p.retro }))) } : null,
+      Varshphal: vp?.kundali?.planets?.length ? { ascSign: vp.kundali.asc_rashi, ascDeg: typeof vp.kundali.ascendant_lon === "number" ? fmtDMS(vp.kundali.ascendant_lon) : undefined, planets: mine(vp.kundali.planets.map((p) => ({ name: p.name, color: p.color, house: p.house, deg: fmtDMS(p.lon), retro: !!p.retro }))) } : null,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [kundali, gocharPlanets, vp]);
-  const curView = aspectViews[chartView];
-  const viewTitle = chartView === "D1" ? "Lagna Kundli (D1)" : chartView === "D9" ? "Navamsha (D9)" : chartView === "Gochar" ? "Gochar (current transit)" : `Varshphal${vp ? ` ${vp.year} · Age ${vp.age}` : ""}`;
-  const viewEmpty = kundaliState === "loading"
-    ? "Generating…"
-    : chartView === "D1" || chartView === "D9"
-      ? "The kundli appears automatically once the birth details are filled."
-      : chartView === "Gochar" ? "The Gochar chart appears once the birth details are filled." : "The Varshphal chart appears once the birth details are filled.";
+  }, [kundali, gocharPlanets, vp, pdfVargas]);
+  const VIEW_NAME: Partial<Record<ChartView, string>> = { D1: "Lagna Kundli (D1)", D9: "Navamsha (D9)", Moon: "Moon Chart (Chandra)", Gochar: "Gochar (current transit)", Varshphal: `Varshphal${vp ? ` ${vp.year} · Age ${vp.age}` : ""}` };
+  const titleOf = (v: ChartView) => VIEW_NAME[v] ?? `${VARGA_NAMES[v as VargaCode]} (${v})`;
+  // the five main charts plus every divisional chart ticked for the PDF
+  const extraViews: ChartView[] = pdfVargas.filter((c) => !PDF_ALWAYS.includes(c));
+  const allViews: ChartView[] = ["D1", "D9", "Moon", "Varshphal", "Gochar", ...extraViews];
+  const visible = allViews.filter((v) => shown.includes(v) || extraViews.includes(v));
+  const toggleShown = (v: ChartView) => setShown((l) => (l.includes(v) ? (visible.length > 1 ? l.filter((x) => x !== v) : l) : [...l, v]));
+  const tableView: ChartView = visible.includes(chartView) ? chartView : visible[0];
+  const curView = aspectViews[tableView] ?? null;
+  const viewTitle = titleOf(tableView);
+  const viewEmpty = kundaliState === "loading" ? "Generating…" : kundaliState === "error" ? "The chart could not be made. Check the birth details." : !loc ? "Choose the birth place from the list." : "Appears once the birth details are filled.";
 
   /* ---- Graha Upay: category tabs ⇄ `rows` (same Row shape as before; one tab = the row(s) with that planet key) ---- */
   const catTabs = useMemo(() => {
@@ -791,8 +798,17 @@ export function PrescriptionPad({ initial }: { initial?: PadInitial } = {}) {
           {view === "rx" && (
             <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 lg:ml-auto">
               <button onClick={() => setSideOpen(true)} className={ghost} aria-haspopup="dialog">🔍 Records · Today ({today.length})</button>
-              <button onClick={downloadDigitalPdf} disabled={pdfBusy !== null} className={gold}>{pdfBusy === "digital" ? "Preparing…" : "⬇ Save PDF"}</button>
-              <button onClick={openPrintPdf} disabled={pdfBusy !== null} className={ghost}>{pdfBusy === "print" ? "Preparing…" : "🖨 Print"}</button>
+              {([["digital", "⬇ Save PDF", gold, downloadDigitalPdf], ["print", "🖨 Print", ghost, openPrintPdf]] as const).map(([kind, label, cls, run]) => (
+                <div key={kind} className="relative" data-pdf-menu>
+                  <button onClick={() => setPdfMenu((m) => (m === kind ? null : kind))} disabled={pdfBusy !== null} aria-haspopup="menu" aria-expanded={pdfMenu === kind} className={cls}>{pdfBusy === kind ? "Preparing…" : `${label} ▾`}</button>
+                  {pdfMenu === kind && (
+                    <div role="menu" className="absolute left-0 top-full z-[90] mt-1.5 w-60 overflow-hidden rounded-xl border border-[#c8902c]/40 bg-white text-left text-[#3b1d12] shadow-2xl">
+                      <button role="menuitem" onClick={() => run("remedies")} className="block w-full px-4 py-3 text-left hover:bg-[#fdf3d6]"><b className="block text-sm">Remedies only</b><span className="text-xs text-ink/60">One page</span></button>
+                      <button role="menuitem" onClick={() => run("full")} className="block w-full border-t border-ink/10 px-4 py-3 text-left hover:bg-[#fdf3d6]"><b className="block text-sm">Full report</b><span className="text-xs text-ink/60">Cover, planets, charts, dasha, remedies</span></button>
+                    </div>
+                  )}
+                </div>
+              ))}
               <button onClick={shareWhatsApp} className={ghost}>💬 WhatsApp</button>
               <button onClick={shareEmail} className={ghost}>✉ Email</button>
               <button onClick={save} disabled={saving} className={gold}>{saving ? "Saving…" : "💾 Save"}</button>
@@ -876,7 +892,7 @@ export function PrescriptionPad({ initial }: { initial?: PadInitial } = {}) {
       <main className="mx-auto w-full max-w-[1400px] flex-1 space-y-4 px-3 py-4">
         {/* ===== CLIENT CARD (full width) ===== */}
         <section className={card} aria-label="Client details">
-          <div className="grid grid-cols-1 gap-3 min-[460px]:grid-cols-2 lg:grid-cols-[1.5fr_1.3fr_.8fr_1fr_.8fr_1.2fr]">
+          <div className="grid grid-cols-1 gap-3 min-[460px]:grid-cols-2 lg:grid-cols-3 min-[1300px]:grid-cols-[1.4fr_1.1fr_.7fr_1fr_.9fr_1.9fr]">
             <div><label className={lbl}>Client name</label><input className={inp} value={patientName} onChange={(e) => setPatientName(e.target.value)} /></div>
             <div><label className={lbl}>Mobile <span className="font-normal text-ink/45">(optional)</span></label><input className={inp} value={mobile} onChange={(e) => setMobile(e.target.value)} /></div>
             <div>
@@ -893,54 +909,68 @@ export function PrescriptionPad({ initial }: { initial?: PadInitial } = {}) {
             <div><label className={lbl}>Time of birth</label><input type="time" className={inp} value={tob} onChange={(e) => setTob(e.target.value)} /></div>
             <div>
               <label className={lbl}>Birth place</label>
-              <input
-                list="rx-cities"
-                className={inp}
-                value={place}
-                onChange={(e) => { setPlace(e.target.value); setPlaceCoords(null); }}
-                onBlur={(e) => { if (e.target.value.trim().length >= 2) geocodePlace(e.target.value.trim()); }}
-              />
-              <datalist id="rx-cities">{CITIES.map((c) => <option key={c.name} value={c.name} />)}</datalist>
+              <PlaceSearch className={inp} value={place} place={loc} date={{ dob, tob }} onChange={onPlaceChange} />
             </div>
           </div>
           <p suppressHydrationWarning className="mt-2 text-xs text-ink/50">Date: {fmtDMY(ymdLocal(now))} · Time: {String(now.getHours()).padStart(2, "0")}:{String(now.getMinutes()).padStart(2, "0")}</p>
         </section>
 
+        {/* ===== CHARTS — several side by side, full width ===== */}
+        <section className={card} aria-labelledby="kundli-heading">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h2 id="kundli-heading" className={h2}>Kundli</h2>
+            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Charts to show">
+              {allViews.map((v) => {
+                const on = visible.includes(v), viaPdf = extraViews.includes(v);
+                return (
+                  <button key={v} type="button" aria-pressed={on} title={viaPdf ? "Shown because it is ticked for the PDF" : on ? "Hide this chart" : "Show this chart"}
+                    onClick={() => (viaPdf ? setPdfVargas((l) => l.filter((c) => c !== v)) : toggleShown(v))}
+                    className={`rounded-full border px-3.5 py-1.5 text-sm font-bold transition-colors ${on ? "border-[#6d1414] bg-[#6d1414] text-white" : "border-[#c8902c]/50 bg-white text-[#8a2020] hover:bg-[#fdf3d6]"}`}
+                  >{on ? "✓ " : "+ "}{v === "D1" ? "D1 Lagna" : v}</button>
+                );
+              })}
+              <span className="ml-1 hidden overflow-hidden rounded-full border border-[#c8902c]/50 xl:inline-flex" role="group" aria-label="Charts per row">
+                {([2, 3] as const).map((n) => <button key={n} type="button" aria-pressed={perRow === n} onClick={() => setPerRow(n)} className={`px-3 py-1.5 text-sm font-bold ${perRow === n ? "bg-[#fdf3d6] text-[#6d1414]" : "bg-white text-ink/60"}`}>{n} per row</button>)}
+              </span>
+            </div>
+          </div>
+          <div className={`grid gap-4 md:grid-cols-2 ${perRow === 3 ? "xl:grid-cols-3" : ""}`}>
+            {visible.map((v) => {
+              const d = aspectViews[v];
+              return (
+                <figure key={v} className="min-w-0 rounded-xl border border-[#7a1020]/20 bg-[#fffbf2] p-2 sm:p-3">
+                  <figcaption className="mb-1.5 flex items-center justify-between gap-2">
+                    <span className="min-w-0 truncate text-sm font-extrabold text-[#8a2020] sm:text-base">{titleOf(v)}</span>
+                    <button type="button" disabled={!d} onClick={() => { setChartView(v); setZoom(true); }} aria-label={`Enlarge ${titleOf(v)}`} className="shrink-0 rounded-full border border-[#c8902c]/50 bg-white px-2.5 py-1 text-xs font-bold text-[#8a2020] hover:bg-[#fdf3d6] disabled:opacity-40">⤢ Zoom</button>
+                  </figcaption>
+                  {d ? <AspectChart data={d} selected={aspectSel} onSelect={(p) => { setChartView(v); setAspectSel(p); }} />
+                    : <div className="grid aspect-square w-full place-items-center px-4 text-center text-sm text-ink/50">{viewEmpty}</div>}
+                </figure>
+              );
+            })}
+          </div>
+          {visible.some((v) => aspectViews[v]) && (
+            <div className="mt-4 grid gap-4 xl:grid-cols-2 xl:items-start">
+              <div className="space-y-3">
+                <p className="text-sm font-extrabold text-[#8a2020]">Planet aspects</p>
+                <AspectChips data={curView} selected={aspectSel} onSelect={setAspectSel} />
+                <AspectSummary data={curView} selected={aspectSel} />
+              </div>
+              <div className="min-w-0">
+                <label className="mb-1.5 flex flex-wrap items-center gap-2 text-sm font-extrabold text-[#8a2020]">Exact degrees
+                  <select value={tableView} onChange={(e) => setChartView(e.target.value as ChartView)} className="rounded-lg border border-[#8a2020]/20 bg-white px-2 py-1 text-sm font-semibold text-ink">
+                    {visible.map((v) => <option key={v} value={v}>{titleOf(v)}</option>)}
+                  </select>
+                </label>
+                <AspectTable data={curView} />
+              </div>
+            </div>
+          )}
+        </section>
+
         <div className="grid gap-4 lg:grid-cols-2 lg:items-start">
           {/* ================= LEFT COLUMN ================= */}
           <div className="min-w-0 space-y-4">
-            {/* ---- Kundli ---- */}
-            <section className={card} aria-labelledby="kundli-heading">
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                <h2 id="kundli-heading" className={h2}>Kundli</h2>
-                <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Chart type">
-                  {([["D1", "D1 Lagna"], ["D9", "D9"], ["Gochar", "Gochar"], ["Varshphal", "Varshphal"]] as [ChartView, string][]).map(([k, label]) => (
-                    <button
-                      key={k}
-                      role="tab"
-                      aria-selected={chartView === k}
-                      onClick={() => setChartView(k)}
-                      className={`rounded-full border px-3.5 py-1.5 text-sm font-bold transition-colors ${chartView === k ? "border-[#6d1414] bg-[#6d1414] text-white" : "border-[#c8902c]/50 bg-white text-[#8a2020] hover:bg-[#fdf3d6]"}`}
-                    >{label}</button>
-                  ))}
-                  <button
-                    onClick={() => (chartView === "Gochar" ? setGocharZoom(true) : setZoom(true))}
-                    disabled={!curView}
-                    className="rounded-full border border-[#c8902c]/50 bg-white px-3.5 py-1.5 text-sm font-bold text-[#8a2020] hover:bg-[#fdf3d6] disabled:opacity-40"
-                  >⤢ Zoom</button>
-                </div>
-              </div>
-              <p className="mb-2 text-xs text-ink/55">{viewTitle}</p>
-              <div className="mx-auto w-full max-w-[560px] rounded-xl border-2 border-[#7a1020]/20 bg-[#fffbf2] p-1.5 sm:p-2">
-                {curView
-                  ? <AspectChart data={curView} selected={aspectSel} onSelect={setAspectSel} />
-                  : <div className="grid aspect-square w-full place-items-center px-4 text-center text-sm text-ink/45">{viewEmpty}</div>}
-              </div>
-              <div className="mt-3"><AspectChips data={curView} selected={aspectSel} onSelect={setAspectSel} /></div>
-              <div className="mt-3"><AspectSummary data={curView} selected={aspectSel} /></div>
-              {curView && <div className="mt-4"><p className="mb-1.5 text-sm font-extrabold text-[#8a2020]">Planet positions (exact degree in sign)</p><AspectTable data={curView} /></div>}
-            </section>
-
             {/* ---- Charts to print in PDF (+ Varshphal age) ---- */}
             <VargaCharts
               kundali={kundali}
@@ -1250,28 +1280,29 @@ export function PrescriptionPad({ initial }: { initial?: PadInitial } = {}) {
             {/* ---- Gemstones ---- */}
             <section className={card} aria-labelledby="gem-heading">
               <div className="mb-3 flex items-baseline justify-between gap-2">
-                <h2 id="gem-heading" className={h2}>Gemstones</h2>
+                <h2 id="gem-heading" className={h2}>Gemstone &amp; Rudraksha</h2>
                 {gems.length === 1 && gemPrice(gems[0]) && <span className="shrink-0 text-sm text-ink/60">Price: <b className="text-xl text-[#8a2020]">{gemPrice(gems[0])}</b></span>}
               </div>
+              <datalist id="rudraksha-list">{[...Array.from({ length: 14 }, (_, n) => `${n + 1} Mukhi`), "Gauri Shankar", "Ganesh"].map((x) => <option key={x} value={x} />)}</datalist>
               <div className="space-y-4">
                 {gems.map((g, i) => (
                   <div key={i} className={gems.length > 1 ? "rounded-xl border border-[#8a2020]/15 p-3" : ""}>
                     {gems.length > 1 && (
                       <div className="mb-2 flex items-center justify-between">
-                        <span className="text-sm font-bold text-ink/70">Gemstone {i + 1}</span>
+                        <span className="text-sm font-bold text-ink/70">Row {i + 1}</span>
                         {gemPrice(g) && <span className="text-sm text-ink/60">Price: <b className="text-base text-[#8a2020]">{gemPrice(g)}</b></span>}
                       </div>
                     )}
-                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_190px] lg:grid-cols-1 min-[1340px]:grid-cols-[minmax(0,1fr)_150px] min-[1600px]:grid-cols-[minmax(0,1fr)_190px]">
+                    <div>
+                    <p className="mb-2 border-b border-[#c8902c]/30 pb-1 text-sm font-extrabold text-[#6d1414]">Gemstone</p>
+                    <div className="grid grid-cols-2 gap-3">
                       <div><label className={lbl}>Planet</label><select className={inp} value={g.planet} onChange={(e) => loadGemInto(i, e.target.value)}><option value="">—</option>{PLANETS.map((p) => <option key={p} value={p}>{p}</option>)}</select></div>
                       <div><label className={lbl}>Stone</label><input className={inp} value={g.stone} onChange={(e) => setGemAt(i, { stone: e.target.value })} /></div>
                       <div><label className={lbl}>Weight</label><input className={inp} value={g.weight} onChange={(e) => setGemAt(i, { weight: e.target.value })} /></div>
                       <div><label className={lbl}>Metal</label><input className={inp} value={g.metal} onChange={(e) => setGemAt(i, { metal: e.target.value })} /></div>
-                    </div>
-                    <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-5">
                       <div><label className={lbl}>Finger</label><input className={inp} value={g.finger} onChange={(e) => setGemAt(i, { finger: e.target.value })} /></div>
                       <div><label className={lbl}>Day</label><input className={inp} value={g.day} onChange={(e) => setGemAt(i, { day: e.target.value })} /></div>
-                      <div><label className={lbl}>Rudraksha</label><input className={inp} value={g.rudraksha || ""} onChange={(e) => setGemAt(i, { rudraksha: e.target.value })} placeholder="e.g. 7 Mukhi" /></div>
                       <div><label className={lbl}>Carat / Ratti</label><select className={inp} value={g.carat || ""} onChange={(e) => setGemAt(i, { carat: e.target.value })}><option value="">—</option>{carats.map((c) => <option key={c.id} value={c.title}>{c.title}</option>)}</select></div>
                       <div><label className={lbl}>Grade</label><select className={inp} value={g.grade || ""} onChange={(e) => setGemAt(i, { grade: e.target.value })}><option value="">— (A)</option>{gemGrades.map((gr) => <option key={gr.id} value={gr.title}>{gr.title}</option>)}</select></div>
                     </div>
@@ -1290,10 +1321,19 @@ export function PrescriptionPad({ initial }: { initial?: PadInitial } = {}) {
                         </select>
                       </div>
                     )}
-                    {!gemPrice(g) && <p className="mt-2 text-xs text-ink/40">Choose carat &amp; grade → the price fills in automatically (set the rates in Admin).</p>}
+                    {!!g.stone && !gemPrice(g) && <p className="mt-2 text-xs text-ink/40">Choose carat &amp; grade → the price fills in automatically (set the rates in Admin).</p>}
+                    </div>
+                    <div className="rounded-xl border border-[#c8902c]/40 bg-[#fdf6e4] p-3">
+                      <p className="mb-2 border-b border-[#c8902c]/30 pb-1 text-sm font-extrabold text-[#6d1414]">Rudraksha</p>
+                      <label className={lbl} htmlFor={`rudraksha-${i}`}>Mukhi / type</label>
+                      <input id={`rudraksha-${i}`} list="rudraksha-list" className={inp} value={g.rudraksha || ""} onChange={(e) => setGemAt(i, { rudraksha: e.target.value })} placeholder="e.g. 9 Mukhi (Nepal)" />
+                      <p className="mt-2 text-xs text-ink/55">Prints in its own column. The gemstone can stay empty.</p>
+                      {!g.stone && !!g.rudraksha && !g.planet && <p className="mt-1 text-xs text-ink/55">Choose a planet too, if it is for one.</p>}
+                    </div>
+                    </div>
                     <div className="mt-3 flex flex-wrap gap-2">
                       {i === gems.length - 1 && (
-                        <button type="button" onClick={() => setGems((gs) => [...gs, blankGem()])} className="rounded-lg border border-[#8a2020]/40 px-3.5 py-1.5 text-sm font-bold text-[#8a2020] hover:bg-[#fdf3d6]">＋ Add gemstone</button>
+                        <button type="button" onClick={() => setGems((gs) => [...gs, blankGem()])} className="rounded-lg border border-[#8a2020]/40 px-3.5 py-1.5 text-sm font-bold text-[#8a2020] hover:bg-[#fdf3d6]">＋ Add row</button>
                       )}
                       <button type="button" onClick={() => setGems((gs) => (gs.length > 1 ? gs.filter((_, idx) => idx !== i) : [blankGem()]))} className="rounded-lg border border-[#8a2020]/40 px-3.5 py-1.5 text-sm font-bold text-[#8a2020] hover:bg-rose-50">✕ Remove</button>
                     </div>
@@ -1318,7 +1358,6 @@ export function PrescriptionPad({ initial }: { initial?: PadInitial } = {}) {
 
       {/* zoom modals — interactive chart, same data as the Kundli card */}
       {zoom && curView && zoomModal(() => setZoom(false))}
-      {gocharZoom && curView && zoomModal(() => setGocharZoom(false))}
 
       {/* print doc */}
       {view === "rx" && portal && createPortal(
@@ -1377,10 +1416,10 @@ export function PrescriptionPad({ initial }: { initial?: PadInitial } = {}) {
                   <tbody>{rows.filter((r) => r.planet).map((r, i) => (<tr key={i}><td className="border border-ink/20 px-2 py-1 align-top">{r.planet}</td><td className="border border-ink/20 px-2 py-1 align-top">{r.remedies.map((x, j) => <div key={j}>• {remedyLine(r, x)}</div>)}</td><td className="border border-ink/20 px-2 py-1 align-top" dangerouslySetInnerHTML={{ __html: richToSafeHtml(r.notes) }} /></tr>))}</tbody>
                 </table>
               )}
-              {gems.some((g) => g.stone) && (
+              {gems.some((g) => g.stone || g.rudraksha) && (
                 <div className="mt-3 space-y-1">
-                  {gems.filter((g) => g.stone).map((g, i) => (
-                    <div key={i} className="rounded border border-[#a01414]/40 p-2 text-[12px]"><b className="text-[#a01414]">रत्न:</b> {g.planet} → {g.stone} · {g.weight} · {g.metal} · {g.finger} · {g.day}{gemPrice(g) ? ` · मूल्य: ${gemPrice(g)}` : ""}</div>
+                  {gems.filter((g) => g.stone || g.rudraksha).map((g, i) => (
+                    <div key={i} className="rounded border border-[#a01414]/40 p-2 text-[12px]"><b className="text-[#a01414]">रत्न:</b> {g.planet} {g.stone && `→ ${g.stone} · ${g.weight} · ${g.metal} · ${g.finger} · ${g.day}`}{g.rudraksha && ` · रुद्राक्ष: ${g.rudraksha}`}{gemPrice(g) ? ` · मूल्य: ${gemPrice(g)}` : ""}</div>
                   ))}
                 </div>
               )}

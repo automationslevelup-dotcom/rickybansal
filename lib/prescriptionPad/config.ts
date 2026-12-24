@@ -29,6 +29,21 @@ export const PAGE = {
   backgroundImagePath: "/prescription/letterhead-vda.jpg",
 };
 
+/** Report artwork (A4 JPEG): cover, pages with the Planets strip, pages with the Zodiac strip. */
+export const REPORT_BG = {
+  cover: "/prescription/report-cover.jpg",
+  planets: "/prescription/report-planets.jpg",
+  zodiac: "/prescription/report-zodiac.jpg",
+};
+/** Report fonts. The italics are REAL italic fonts, not slanted text. */
+export const REPORT_FONTS = {
+  regular: "/fonts/Carlito-Regular.ttf",
+  bold: "/fonts/Carlito-Bold.ttf",
+  italic: "/fonts/Carlito-Italic.ttf",
+  boldItalic: "/fonts/Carlito-BoldItalic.ttf",
+  serif: "/fonts/CrimsonText-Bold.ttf",
+};
+
 /** Optional printer nudge applied to every field (mm). Leave 0 unless a test print is off. */
 export const CALIBRATION = { offsetXMm: 0, offsetYMm: 0 };
 
@@ -221,7 +236,7 @@ export const ABOUT_PAGE = {
     "**Ricky Bansal (Ram Krishan Bansal)** is a Vedic Astrologer, Numerologist, Vastu Consultant and Spiritual Guide, operating from Canada and serving a diverse clientele across the globe.",
     "His fascination with astrology dates back to his childhood, which gradually evolved into a lifelong passion and professional pursuit. With more than a decade of professional experience in astrology, he combines traditional Vedic wisdom with practical insights and a deep sense of spiritual understanding.",
     "Before entering the professional field of astrology, he practised law at the High Court for nearly 13 years. His legal background has further strengthened his analytical thinking, logical reasoning and ability to understand complex human situations.",
-    "He holds prestigious titles including **Jyotish Shiromani, Jyotish Bhushan and Jyotish Shri**, reflecting his dedication to the study and practice of Vedic Astrology.",
+    "He holds prestigious titles including **Jyotish Shiromani**, **Jyotish Bhushan** and **Jyotish Shri**, reflecting his dedication to the study and practice of Vedic Astrology.",
     "Having guided over **10,000 satisfied clients worldwide**, Ricky Bansal brings together traditional astrological knowledge, numerology, Vastu principles and a strong analytical approach.",
     "A deeply spiritual and grounded individual, he believes that astrology should empower people rather than create fear. His philosophy is centred on providing meaningful insights, practical solutions and clarity during life's uncertainties.",
     "His approach combines spiritual wisdom with logical reasoning, helping individuals navigate life's challenges with greater awareness, confidence, harmony and inner peace.",
@@ -231,6 +246,12 @@ export const ABOUT_PAGE = {
   dateLabel: "Consultation date:",
   prescriptionTitle: "जन्म कुंडली रिपोर्ट",
   prescriptionSubtitle: "Vedic Birth Chart Analysis",
+};
+/** Cover of the prescription report (mm from top-left). */
+export const REPORT_COVER = {
+  labelY: 68.6, nameY: 76.4, box: { x: 7, y: 79.4, w: 196, h: 157.4, r: 3 },
+  photo: { x: 91, y: 82.2, w: 28 }, heading: "The Mind Behind the Charts", headingY: 129.6,
+  textX: 11.3, textW: 187.4, firstLineY: 136.8, fontSize: 12.8, lineMm: 5.24, paraMm: 6.5,
 };
 /** Cover-page layout (mm from top-left). */
 export const COVER_LAYOUT = {
