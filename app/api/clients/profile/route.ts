@@ -22,7 +22,7 @@ function cleanFamily(v: unknown): FamilyMember[] {
       gender: ["पुरुष", "स्त्री", "अन्य"].includes(gender) ? gender : "",
       dob: /^\d{4}-\d{2}-\d{2}$/.test(dob) ? dob : "",
       tob: /^\d{2}:\d{2}$/.test(tob) ? tob : "",
-      place: s(r.place, 80), mobile: s(r.mobile, 20), notes: s(r.notes, 300),
+      place: s(r.place, 120), mobile: s(r.mobile, 20), notes: s(r.notes, 300),
     });
   }
   return out;
