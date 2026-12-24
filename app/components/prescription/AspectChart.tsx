@@ -2,10 +2,11 @@
 
 /**
  * Screen-only North Indian chart with clickable planets and graha-aspect arrows.
- * Nothing here touches the PDF/print pipeline — the PDF keeps using its own chart images.
+ * Label positions come from lib/chartLayout.ts, the same layout the PDF uses.
  */
 import { useId, useMemo } from "react";
-import { N_LABEL, N_POLY, N_SIGN } from "./VargaCharts";
+import { HOUSE_NUMBER_POS, layoutHouse } from "@/lib/chartLayout";
+import { N_POLY } from "./VargaCharts";
 
 /* ---------------- planets + aspect rules ---------------- */
 export const ASPECT_PLANETS = ["Sun", "Moon", "Mars", "Mercury", "Jupiter", "Venus", "Saturn", "Rahu", "Ketu"] as const;
@@ -54,6 +55,8 @@ export interface AspectChartData {
   ascSign: number;
   /** ascendant degree inside its sign, already formatted (e.g. 12°34'56") */
   ascDeg?: string;
+  /** house the birth ascendant falls in (1 unless the chart is counted from the Moon) */
+  ascHouse?: number;
   /** `deg` = degree inside the sign, already formatted precisely (°′″) */
   planets: { name: string; color?: string; house: number; deg?: string; retro?: boolean }[];
 }
@@ -76,17 +79,8 @@ const centroid = (i: number): [number, number] => {
 };
 const CENTERS = N_POLY.map((_, i) => centroid(i));
 
-type Item = { key: AspectPlanet | "As"; color: string; deg?: string };
-function slot(i: number, idx: number, n: number): [number, number] {
-  const [cx, cy] = N_LABEL[i];
-  const diamond = i % 3 === 0;
-  const cols = n > (diamond ? 4 : 2) ? 2 : 1;
-  const rows = Math.ceil(n / cols);
-  const gap = cols === 2 ? 31 : 33;
-  const col = cols === 2 ? idx % 2 : 0;
-  const row = Math.floor(idx / cols);
-  return [cx + (cols === 2 ? (col ? 24 : -24) : 0), cy + (i === 0 ? 4 : 0) + (row - (rows - 1) / 2) * gap];
-}
+type Item = { key: AspectPlanet | "As"; color: string; deg?: string; retro?: boolean };
+const LABEL_W = 66, LINE_H = 21; // "Ma 22°12′" at full size, in chart units
 
 /* ---------------- chart ---------------- */
 export function AspectChart({ data, selected, onSelect }: { data: AspectChartData; selected: AspectPlanet | null; onSelect: (p: AspectPlanet | null) => void }) {
@@ -97,11 +91,12 @@ export function AspectChart({ data, selected, onSelect }: { data: AspectChartDat
   const hitHouses = new Set(hits.map((h) => h.house));
 
   const items: Item[][] = Array.from({ length: 12 }, () => []);
-  items[0].push({ key: "As", color: "#7a1020", deg: data.ascDeg });
-  placed.forEach((p) => items[p.house - 1].push({ key: p.key, color: p.color, deg: p.deg }));
+  items[(data.ascHouse ?? 1) - 1].push({ key: "As", color: "#7a1020", deg: data.ascDeg });
+  placed.forEach((p) => items[p.house - 1].push({ key: p.key, color: p.color, deg: p.deg, retro: p.retro }));
 
   const pos = new Map<string, [number, number]>();
-  items.forEach((list, i) => list.forEach((it, idx) => pos.set(it.key, slot(i, idx, list.length))));
+  const layouts = items.map((list, i) => layoutHouse(i + 1, list.length, LABEL_W, LINE_H));
+  items.forEach((list, i) => list.forEach((it, idx) => pos.set(it.key, layouts[i].pos[idx])));
 
   return (
     <svg viewBox="-4 -4 408 408" className="mx-auto block w-full select-none" role="group" aria-label="North Indian chart — click a planet to see its aspects">
@@ -122,16 +117,19 @@ export function AspectChart({ data, selected, onSelect }: { data: AspectChartDat
       ))}
       <rect x="0" y="0" width="400" height="400" fill="none" stroke="#7a1020" strokeWidth="2.5" />
 
-      {N_SIGN.map(([x, y], i) => (
-        <text key={i} x={x} y={y} textAnchor="middle" fontSize="12" fill="#9a7b3f" pointerEvents="none">{((data.ascSign + i) % 12) + 1}</text>
+      {HOUSE_NUMBER_POS.map(([x, y], i) => (
+        <text key={i} x={x} y={y} textAnchor="middle" dominantBaseline="central" fontSize="13" fontWeight={600} fill="#8a6a2c" pointerEvents="none">{((data.ascSign + i) % 12) + 1}</text>
       ))}
 
       {items.map((list, i) => list.map((it, idx) => {
-        const [x, y] = slot(i, idx, list.length);
-        const fs = list.length > 4 ? 14 : 16;
-        const short = it.deg ? it.deg.replace(/[″"]$/, "") : ""; // chart shows °′ + seconds without the trailing mark
-        const degEl = (on: boolean) => short ? <text x={x} y={y + 12} textAnchor="middle" dominantBaseline="central" fontSize={8.5} fontWeight={600} fill={on ? NAVY : "#6b5a44"} pointerEvents="none">{short}</text> : null;
-        if (it.key === "As") return <g key="As" pointerEvents="none"><text x={x} y={y - 4} textAnchor="middle" dominantBaseline="central" fontSize={fs} fontWeight={800} fill={it.color}>As</text>{degEl(false)}</g>;
+        const [x, y] = layouts[i].pos[idx], sc = layouts[i].scale;
+        const short = it.deg ? it.deg.replace(/(\d+°\d+)['′].*$/, "$1′") : ""; // degree + minute; seconds are in the table
+        const label = (name: string, fill: string, sub: string) => (
+          <text x={x} y={y} textAnchor="middle" dominantBaseline="central" fontSize={16 * sc} fontWeight={800} fill={fill} pointerEvents="none">
+            {name}{short && <tspan fontSize={12 * sc} fontWeight={600} fill={sub} dx={3 * sc}>{short}</tspan>}{it.retro && <tspan fontSize={9 * sc} fontWeight={800} dy={-4 * sc}>R</tspan>}
+          </text>
+        );
+        if (it.key === "As") return <g key="As" pointerEvents="none">{label("As", it.color, "#5c4a36")}</g>;
         const on = selected === it.key;
         const toggle = () => onSelect(on ? null : it.key as AspectPlanet);
         return (
@@ -145,9 +143,8 @@ export function AspectChart({ data, selected, onSelect }: { data: AspectChartDat
             onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } }}
             style={{ cursor: "pointer", outline: "none" }}
           >
-            <rect x={x - 21} y={y - 14} width="42" height="29" rx="8" fill={on ? "#e4e6fb" : "transparent"} stroke={on ? NAVY : "none"} strokeWidth="1.5" />
-            <text x={x} y={y - 4} textAnchor="middle" dominantBaseline="central" fontSize={fs} fontWeight={800} fill={on ? NAVY : it.color}>{ABBR[it.key as AspectPlanet]}</text>
-            {degEl(on)}
+            <rect x={x - 35 * sc} y={y - 10.5 * sc} width={70 * sc} height={21 * sc} rx={7 * sc} fill={on ? "#e4e6fb" : "transparent"} stroke={on ? NAVY : "none"} strokeWidth="1.5" />
+            {label(ABBR[it.key as AspectPlanet], on ? NAVY : it.color, on ? NAVY : "#5c4a36")}
           </g>
         );
       }))}
@@ -158,7 +155,7 @@ export function AspectChart({ data, selected, onSelect }: { data: AspectChartDat
         const dx = to[0] - from[0], dy = to[1] - from[1];
         const len = Math.hypot(dx, dy) || 1;
         const ux = dx / len, uy = dy / len;
-        const x1 = from[0] + ux * 20, y1 = from[1] + uy * 20;
+        const x1 = from[0] + ux * 26, y1 = from[1] + uy * 14;
         const x2 = to[0] - ux * 9, y2 = to[1] - uy * 9;
         const bx = x1 + (x2 - x1) * 0.42, by = y1 + (y2 - y1) * 0.42;
         return (
@@ -232,7 +229,7 @@ export function AspectTable({ data }: { data: AspectChartData | null }) {
         <caption className="sr-only">Planet positions</caption>
         <thead><tr className="bg-[#fdf3d6]"><th className={th}>Planet</th><th className={th}>Sign</th><th className={th}>Degree</th><th className={th}>House</th></tr></thead>
         <tbody>
-          <tr className="bg-[#fffaf0]"><td className={`${td} font-bold`}>Ascendant</td><td className={td}>{sign(1)}</td><td className={`${td} font-mono`}>{data.ascDeg ?? "—"}</td><td className={td}>1</td></tr>
+          <tr className="bg-[#fffaf0]"><td className={`${td} font-bold`}>Ascendant</td><td className={td}>{sign(data.ascHouse ?? 1)}</td><td className={`${td} font-mono`}>{data.ascDeg ?? "—"}</td><td className={td}>{data.ascHouse ?? 1}</td></tr>
           {placed.map((p) => (
             <tr key={p.key}>
               <td className={`${td} font-bold`} style={{ color: p.color }}>{p.key}{p.retro ? " (R)" : ""}</td>

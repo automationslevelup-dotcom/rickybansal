@@ -1,12 +1,14 @@
 "use client";
 
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { CITIES } from "@/lib/calculators";
+import { cityByName, DEFAULT_PLACE, resolvePlace, validPlace, type Place } from "@/lib/place";
+import { fmtOffset, offsetForLocal, zonedNow } from "@/lib/timezone";
+import { PlaceSearch } from "./PlaceSearch";
 import { computePanchang } from "@/lib/vedic";
 import { DashboardShell, PAD, EYEBROW } from "./DashboardShell";
 
 /* ---------------- helpers ---------------- */
-type Recent = { id: string; patientName: string; createdAt: string; rows?: { planet: string; remedies: string[] }[]; gemstones?: { stone: string }[] };
+type Recent = { id: string; patientName: string; createdAt: string; rows?: { planet: string; remedies: string[] }[]; gemstones?: { stone: string; rudraksha?: string }[] };
 
 const QUICK: { label: string; href: string }[] = [
   { label: "New Prescription", href: PAD },
@@ -21,9 +23,9 @@ function compactRange(r: string): string {
   if (!m) return r;
   return m[2] === m[4] ? `${m[1]} – ${m[3]} ${m[4]}` : `${m[1]} ${m[2]} – ${m[3]} ${m[4]}`;
 }
-const fmtLong = (d: Date) => {
-  const wd = d.toLocaleDateString("en-GB", { weekday: "long" });
-  const rest = d.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
+const fmtLong = (d: Date, timeZone: string) => {
+  const wd = d.toLocaleDateString("en-GB", { weekday: "long", timeZone });
+  const rest = d.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone });
   return `${wd} · ${rest}`.toUpperCase();
 };
 const fmtShort = (iso: string) => new Date(iso).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
@@ -47,8 +49,10 @@ function parseDMY(s: string): string {
 /* ---------------- component ---------------- */
 export function Dashboard() {
   const [now, setNow] = useState<Date | null>(null);
-  const [city, setCity] = useState("Lucknow");
-    const [recent, setRecent] = useState<Recent[] | null>(null);
+  const [loc, setLoc] = useState<Place>(DEFAULT_PLACE); // panchang location
+  const [locText, setLocText] = useState(DEFAULT_PLACE.label);
+  const [locPicked, setLocPicked] = useState(true);
+  const [recent, setRecent] = useState<Recent[] | null>(null);
 
   // hero form
   const [name, setName] = useState("");
@@ -57,25 +61,34 @@ export function Dashboard() {
   const [tob, setTob] = useState("");
   const [tobFocus, setTobFocus] = useState(false);
   const [place, setPlace] = useState("");
+  const [birthLoc, setBirthLoc] = useState<Place | null>(null);
 
   useEffect(() => {
     setNow(new Date());
-    try { const c = localStorage.getItem("rx-dash-city"); if (c && CITIES.some((x) => x.name === c)) setCity(c); } catch { /* storage unavailable */ }
+    try {
+      const saved = localStorage.getItem("rx-dash-place");
+      const p = (saved && validPlace(JSON.parse(saved))) || cityByName(localStorage.getItem("rx-dash-city") || "");
+      if (p) { setLoc(p); setLocText(p.label); }
+    } catch { /* storage unavailable */ }
+    const tick = setInterval(() => setNow(new Date()), 60000); // rolls over at midnight of the chosen place
     fetch("/api/prescriptions?all=1").then((r) => r.json()).then((j) => setRecent(Array.isArray(j.consultations) ? j.consultations.slice(0, 3) : [])).catch(() => setRecent([]));
+    return () => clearInterval(tick);
   }, []);
 
-  const pickCity = (c: string) => {
-    setCity(c);
-    try { localStorage.setItem("rx-dash-city", c); } catch { /* ignore */ }
+  const pickLoc = (text: string, p: Place | null) => {
+    setLocText(text); setLocPicked(!!p);
+    if (!p) return; // still typing: keep showing the last chosen place
+    setLoc(p);
+    try { localStorage.setItem("rx-dash-place", JSON.stringify(p)); } catch { /* ignore */ }
   };
 
   const panchang = useMemo(() => {
     if (!now) return null;
-    const c = CITIES.find((x) => x.name === city) ?? CITIES[0];
     try {
-      return computePanchang({ day: now.getDate(), month: now.getMonth() + 1, year: now.getFullYear(), lat: c.lat, lon: c.lon, tzone: c.tzone });
+      const t = zonedNow(loc.tz, now); // the date THERE, not on this computer
+      return computePanchang({ day: t.day, month: t.month, year: t.year, lat: loc.lat, lon: loc.lon, tzone: offsetForLocal(loc.tz, t.year, t.month, t.day, 12) });
     } catch { return null; }
-  }, [now, city]);
+  }, [now, loc]);
 
   const v = (s?: string) => s ?? "—";
   const cards: { key: string; label: string; value: string; note?: string; tone?: "bad" | "good" }[] = [
@@ -89,7 +102,7 @@ export function Dashboard() {
     { key: "yoga", label: "Yoga · Karana", value: panchang ? `${panchang.yog.details.yog_name} · ${panchang.karan.details.karan_name}` : "—" },
   ];
 
-  const createKundali = (e: FormEvent) => {
+  const createKundali = async (e: FormEvent) => {
     e.preventDefault();
     const q = new URLSearchParams({ mode: "kundali" });
     if (name.trim()) q.set("name", name.trim());
@@ -98,15 +111,17 @@ export function Dashboard() {
     if (dob) q.set("dob", dob);
     if (tob) q.set("tob", tob);
     if (place.trim()) q.set("place", place.trim());
+    const p = birthLoc ?? (place.trim() ? await resolvePlace(place.trim()) : null);
+    if (p) { q.set("lat", String(p.lat)); q.set("lon", String(p.lon)); q.set("tz", p.tz); }
     window.location.href = `${PAD}?${q.toString()}`;
   };
 
   const remedySummary = (r: Recent) => {
     const n = (r.rows ?? []).reduce((a, x) => a + (x.remedies?.length ?? 0), 0);
-    const g = (r.gemstones ?? []).filter((x) => x.stone).length;
+    const g = (r.gemstones ?? []).filter((x) => x.stone || x.rudraksha).length;
     const parts: string[] = [];
     if (n) parts.push(`${n} remed${n === 1 ? "y" : "ies"}`);
-    if (g) parts.push(`${g} gemstone${g === 1 ? "" : "s"}`);
+    if (g) parts.push(`${g} gemstone / rudraksha`);
     return parts.join(", ") || "Kundali only";
   };
 
@@ -119,19 +134,17 @@ export function Dashboard() {
         {/* greeting */}
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <p suppressHydrationWarning className={`${eyebrow} min-h-[1em] text-[#6b5446]`}>{now ? fmtLong(now) : ""}</p>
+            <p suppressHydrationWarning className={`${eyebrow} min-h-[1em] text-[#6b5446]`}>{now ? fmtLong(now, loc.tz) : ""}</p>
             <h1 className="mt-3 font-serif text-4xl font-bold text-[#3b1d12] sm:text-5xl">Namaste, Ricky Ji</h1>
           </div>
-          <label className="flex items-center gap-2 rounded-2xl border border-[#e7d6c0] bg-white px-5 py-3 text-sm text-[#5a4538] shadow-sm">
-            Location:
-            <select value={city} onChange={(e) => pickCity(e.target.value)} aria-label="Location" className="cursor-pointer bg-transparent font-bold text-[#3b1d12] outline-none">
-              {CITIES.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
-            </select>
-          </label>
+          <div className="w-full max-w-[380px] rounded-2xl border border-[#e7d6c0] bg-white px-5 py-3 text-sm text-[#5a4538] shadow-sm">
+            <p className="text-xs">Panchang location (worldwide)</p>
+            <PlaceSearch value={locText} place={locPicked ? loc : null} onChange={pickLoc} ariaLabel="Panchang location" placeholder="Search any city or village" className="w-full bg-transparent py-1 font-bold text-[#3b1d12] outline-none" />
+          </div>
         </div>
 
         {/* hero */}
-        <section aria-label="Create Kundali" className="mt-8 overflow-hidden rounded-[32px] bg-gradient-to-br from-[#8b2222] to-[#5c1414] p-7 text-white shadow-[0_24px_60px_-28px_rgba(60,15,15,0.7)] sm:p-10">
+        <section aria-label="Create Kundali" className="mt-8 rounded-[32px] bg-gradient-to-br from-[#8b2222] to-[#5c1414] p-7 text-white shadow-[0_24px_60px_-28px_rgba(60,15,15,0.7)] sm:p-10">
           <div className="grid items-center gap-8 xl:grid-cols-[1.1fr_1fr]">
             <div>
               <p className={`${eyebrow} text-[#deb35a]`}>Start here</p>
@@ -150,8 +163,9 @@ export function Dashboard() {
                 </select>
                 <input className={field} value={dobText} onChange={(e) => setDobText(maskDMY(e.target.value))} placeholder="Date of Birth" aria-label="Date of Birth (DD/MM/YYYY)" inputMode="numeric" maxLength={10} />
                 <input type={tob || tobFocus ? "time" : "text"} className={field} value={tob} onChange={(e) => setTob(e.target.value)} onFocus={() => setTobFocus(true)} onBlur={() => setTobFocus(false)} placeholder="Time of Birth" aria-label="Time of Birth" />
-                <input className={`${field} sm:col-span-2`} list="dash-cities" value={place} onChange={(e) => setPlace(e.target.value)} placeholder="Place of Birth" aria-label="Place of Birth" />
-                <datalist id="dash-cities">{CITIES.map((c) => <option key={c.name} value={c.name} />)}</datalist>
+                <div className="sm:col-span-2">
+                  <PlaceSearch dark value={place} place={birthLoc} onChange={(t, p) => { setPlace(t); setBirthLoc(p); }} date={{ dob: parseDMY(dobText), tob }} className={field} placeholder="Place of Birth (anywhere in the world)" ariaLabel="Place of Birth" />
+                </div>
               </div>
               <button type="submit" className="mt-4 w-full rounded-xl bg-[#deb35a] px-7 py-3.5 text-base font-bold text-[#2b1408] transition hover:bg-[#e8c070] xl:hidden">Create Kundali →</button>
             </form>
@@ -162,7 +176,7 @@ export function Dashboard() {
         <section id="panchang" className="mt-10 scroll-mt-6" aria-labelledby="panchang-h">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h2 id="panchang-h" className="font-serif text-2xl font-bold">Aaj ka Panchang</h2>
-            <p className="text-sm text-[#6b5446]">Timings approximate, sunrise-based</p>
+            <p suppressHydrationWarning className="text-sm text-[#6b5446]">{loc.label} · local time{now ? ` (${fmtOffset(zonedNow(loc.tz, now).offset)})` : ""}, sunrise-based</p>
           </div>
           <div className="mt-4 grid grid-cols-1 gap-4 min-[520px]:grid-cols-2 lg:grid-cols-3 min-[1400px]:grid-cols-5">
             {cards.map((c) => {

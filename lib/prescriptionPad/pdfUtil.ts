@@ -14,7 +14,7 @@ import {
   type PDFFont,
   type PDFPage,
 } from "pdf-lib";
-import { MM_TO_PT, PAGE, BANNER, SIGNATURE, ABOUT_PAGE } from "./config";
+import { MM_TO_PT, PAGE, BANNER, SIGNATURE, ABOUT_PAGE, REPORT_BG, REPORT_FONTS } from "./config";
 
 /**
  * Shared PDF helpers (used by generatePdf.ts, reportPdf.ts and coverPage.ts).
@@ -53,9 +53,12 @@ export function preloadPdfAssets() {
   if (typeof window === "undefined") return;
   void loadAsset(FONT_URL);
   void loadAsset(PAGE.backgroundImagePath);
+  for (const u of [...Object.values(REPORT_BG), REPORT_FONTS.regular, REPORT_FONTS.bold, REPORT_FONTS.serif]) void loadAsset(u);
   void loadAsset(ABOUT_PAGE.photoPath, { optional: true });
   void loadAsset(SIGNATURE.path, { optional: true, noStore: true });
 }
+
+export type TextStyle = { bold?: boolean; italic?: boolean };
 
 /* ---- cached text measuring (width is linear in font size, so measure once at 100pt) ---- */
 export function makeMeasure(font: PDFFont) {
@@ -66,9 +69,9 @@ export function makeMeasure(font: PDFFont) {
     return v;
   };
   /** width in points */
-  const pt = (t: string, size: number) => (base(t) * size) / 100;
+  const pt = (t: string, size: number, st?: TextStyle) => ((base(t) * size) / 100) * (st?.bold ? 1.03 : 1);
   /** width in millimetres */
-  const mm = (t: string, size: number) => pt(t, size) / MM_TO_PT;
+  const mm = (t: string, size: number, st?: TextStyle) => pt(t, size, st) / MM_TO_PT;
   /** word-wrap (word widths are cached; spaces break Devanagari shaping, so summing is exact enough) */
   const wrap = (text: string, maxWmm: number, size: number): string[] => {
     const maxPt = maxWmm * MM_TO_PT;
@@ -95,6 +98,10 @@ export function makeMeasure(font: PDFFont) {
 }
 export type Measure = ReturnType<typeof makeMeasure>;
 
+/** Lean the letters to the RIGHT. pdf-lib's names are swapped here: its `xSkew` shears the text
+ *  upwards (a climbing baseline), its `ySkew` gives the real italic slant on a level baseline. */
+const slant = (deg: number) => (deg ? { ySkew: degrees(deg) } : {});
+
 /** Text with a synthetic bold in ONE pass (fill + thin outline). weight = outline width / font size. */
 export function drawTextPt(
   page: PDFPage, font: PDFFont, text: string, xPt: number, yPt: number, size: number, color: Rgb, weight = 0.022, skewDeg = 0
@@ -107,10 +114,10 @@ export function drawTextPt(
       setLineWidth(size * weight),
       setStrokingRgbColor(color.r, color.g, color.b)
     );
-    page.drawText(text, { x: xPt, y: yPt, size, font, color: rgb(color.r, color.g, color.b), ...(skewDeg ? { xSkew: degrees(skewDeg) } : {}) });
+    page.drawText(text, { x: xPt, y: yPt, size, font, color: rgb(color.r, color.g, color.b), ...slant(skewDeg) });
     page.pushOperators(popGraphicsState());
   } else {
-    page.drawText(text, { x: xPt, y: yPt, size, font, color: rgb(color.r, color.g, color.b), ...(skewDeg ? { xSkew: degrees(skewDeg) } : {}) });
+    page.drawText(text, { x: xPt, y: yPt, size, font, color: rgb(color.r, color.g, color.b), ...slant(skewDeg) });
   }
 }
 

@@ -2,13 +2,15 @@
 import { richToPlain } from "@/lib/prescriptionPad/richText";
 
 import { useEffect, useMemo, useState } from "react";
-import { CITIES } from "@/lib/calculators";
+import { cachedPlace, resolvePlace, validPlace, type Place } from "@/lib/place";
+import { offsetForLocal } from "@/lib/timezone";
+import { PlaceSearch } from "./PlaceSearch";
 import { computeKundli, chartSvgDataUri } from "@/lib/vedic";
 import { clientKeyOf } from "@/lib/clientKey";
 import type { ClientProfile as Profile, FamilyMember } from "@/lib/clientProfiles";
 import { DashboardShell, PAD, EYEBROW } from "./DashboardShell";
 
-type Gem = { planet: string; stone: string; weight: string; metal: string; finger: string; day: string; carat?: string; grade?: string; rateLabel?: string; price?: number };
+type Gem = { planet: string; stone: string; weight: string; metal: string; finger: string; day: string; rudraksha?: string; carat?: string; grade?: string; rateLabel?: string; price?: number };
 type Row = { planet: string; remedies: string[]; notes: string; remedyCounts?: Record<string, string> };
 type Rec = {
   id: string; patientName: string; mobile: string; gender: string; dob: string; tob: string; place: string; astrologer: string;
@@ -27,22 +29,41 @@ const day = (iso: string) => new Date(iso).toLocaleDateString("en-IN", { day: "2
 
 export const tagCls = (t: string) => /vip/i.test(t) ? "bg-[#deb35a] text-[#3a1210]" : /follow/i.test(t) ? "bg-sky-100 text-sky-900" : /pending|due/i.test(t) ? "bg-red-100 text-red-800" : "bg-[#f1e6d5] text-[#5a4538]";
 
-function kundliFor(dob: string, tob: string, place: string): { k: Kundli | null; placeFound: boolean } {
+/** Exact location saved with the prescription (new records); old records only have the name. */
+const savedPlace = (r: { place: string; kundali?: unknown }) => {
+  const p = validPlace((r.kundali as { place?: unknown } | null)?.place);
+  return p && p.label === r.place ? p : null;
+};
+/** Looks unknown place names up once and re-renders when they arrive. */
+function usePlaces(names: string[]) {
+  const [, bump] = useState(0);
+  const key = names.filter(Boolean).join("|");
+  useEffect(() => {
+    let live = true;
+    const todo = key.split("|").filter((n) => n && !cachedPlace(n));
+    void (async () => { for (const n of todo) { if (!live) return; await resolvePlace(n); if (live) bump((x) => x + 1); } })();
+    return () => { live = false; };
+  }, [key]);
+}
+function kundliFor(dob: string, tob: string, place: string, exact?: Place | null): { k: Kundli | null; placeFound: boolean } {
   if (!dob || !tob) return { k: null, placeFound: true };
   const [y, m, d] = dob.split("-").map(Number); const [hh, mm] = tob.split(":").map(Number);
-  const found = CITIES.find((c) => c.name.toLowerCase() === (place || "").toLowerCase());
-  const city = found ?? CITIES.find((c) => c.name === "Lucknow") ?? CITIES[0];
-  try { return { k: computeKundli({ day: d, month: m, year: y, hour: hh, min: mm, lat: city.lat, lon: city.lon, tzone: city.tzone }), placeFound: !!found || !place }; }
+  const at = exact ?? cachedPlace(place);
+  if (!at) return { k: null, placeFound: false };
+  try { return { k: computeKundli({ day: d, month: m, year: y, hour: hh, min: mm, lat: at.lat, lon: at.lon, tzone: offsetForLocal(at.tz, y, m, d, hh, mm) }), placeFound: true }; }
   catch { return { k: null, placeFound: true }; }
 }
 /** Hand the birth details to the Chart / Yog / Dasha / Dosha / Ashtakvarg / KP pages. */
-function openTool(path: string, dob: string, tob: string, place: string) {
-  try { localStorage.setItem(BIRTH_LS, JSON.stringify({ dob, tob, place, custom: false, lat: "", lon: "", tzone: "5.5" })); } catch { /* ignore */ }
+function openTool(path: string, dob: string, tob: string, place: string, exact?: Place | null) {
+  const p = exact ?? cachedPlace(place);
+  try { localStorage.setItem(BIRTH_LS, JSON.stringify({ dob, tob, place, custom: false, lat: p ? String(p.lat) : "", lon: p ? String(p.lon) : "", tzone: "5.5", tz: p?.tz })); } catch { /* ignore */ }
   window.location.href = `${PAD}/${path}`;
 }
-const padLink = (n: { name: string; gender?: string; dob?: string; tob?: string; place?: string }) => {
+const padLink = (n: { name: string; gender?: string; dob?: string; tob?: string; place?: string; exact?: Place | null }) => {
   const q = new URLSearchParams();
   q.set("name", n.name); if (n.gender) q.set("gender", n.gender); if (n.dob) q.set("dob", n.dob); if (n.tob) q.set("tob", n.tob); if (n.place) q.set("place", n.place);
+  const p = n.exact ?? cachedPlace(n.place || "");
+  if (p) { q.set("lat", String(p.lat)); q.set("lon", String(p.lon)); q.set("tz", p.tz); }
   return `${PAD}?${q.toString()}`;
 };
 
@@ -88,7 +109,10 @@ export function ClientProfile({ clientKey }: { clientKey: string }) {
   const latest = recs?.[0];
   const withBirth = recs?.find((r) => r.dob && r.tob) ?? latest;
   // always recalculate: the kundali saved inside a prescription has a different shape and can be incomplete
-  const computed = useMemo(() => (withBirth ? kundliFor(withBirth.dob, withBirth.tob, withBirth.place) : { k: null, placeFound: true }), [withBirth]);
+  usePlaces([withBirth?.place ?? "", ...(profile?.family ?? []).map((m) => m.place)]);
+  const exact = withBirth ? savedPlace(withBirth) ?? cachedPlace(withBirth.place) : null;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const computed = useMemo(() => (withBirth ? kundliFor(withBirth.dob, withBirth.tob, withBirth.place, exact) : { k: null, placeFound: true }), [withBirth, exact?.lat, exact?.lon, exact?.tz]);
   const k = computed.k;
 
   if (recs === null) return <DashboardShell active="Client Records"><p className="text-[#6b5446]">Loading…</p></DashboardShell>;
@@ -123,7 +147,7 @@ export function ClientProfile({ clientKey }: { clientKey: string }) {
               <p className="mt-2 text-sm text-[#5a4538]">{recs.length} visit{recs.length === 1 ? "" : "s"} · first {day(recs[recs.length - 1].createdAt)} · last {day(latest.createdAt)}</p>
             </div>
             <div className="flex flex-wrap gap-2">
-              <a href={padLink({ name: latest.patientName, gender: withBirth?.gender, dob: withBirth?.dob, tob: withBirth?.tob, place: withBirth?.place })} className={`${btn} bg-[#8b2222] text-white hover:bg-[#701c1c]`}>＋ New prescription</a>
+              <a href={padLink({ name: latest.patientName, gender: withBirth?.gender, dob: withBirth?.dob, tob: withBirth?.tob, place: withBirth?.place, exact })} className={`${btn} bg-[#8b2222] text-white hover:bg-[#701c1c]`}>＋ New prescription</a>
               <a href={`${PAD}?open=${encodeURIComponent(latest.id)}`} className={`${btn} border border-[#e7d6c0] bg-white text-[#5a4538] hover:border-[#c8902c]`}>Open latest</a>
             </div>
           </div>
@@ -141,7 +165,8 @@ export function ClientProfile({ clientKey }: { clientKey: string }) {
         {/* kundali */}
         <section className={card}>
           <h2 className={h2}>Birth details & Kundali</h2>
-          {!k ? <p className="mt-3 text-sm text-[#6b5446]">Birth date and time are missing for this client, so the kundali cannot be drawn. Open a prescription and fill them in.</p> : (
+          {!k && !computed.placeFound ? <p className="mt-3 text-sm text-amber-800">The birth place “{withBirth?.place || "—"}” could not be located. Open the prescription and choose the place from the list, then save it.</p>
+            : !k ? <p className="mt-3 text-sm text-[#6b5446]">Birth date and time are missing for this client, so the kundali cannot be drawn. Open a prescription and fill them in.</p> : (
             <div className="mt-4 grid gap-5 lg:grid-cols-[minmax(0,360px)_1fr]">
               <div className="grid grid-cols-2 gap-3 lg:grid-cols-1">
                 <div><p className="mb-1 text-xs font-bold uppercase tracking-wide text-[#8b2222]">Lagna (D1)</p><img src={chartSvgDataUri(k, "D1", "#a01414")} alt="Lagna kundali" className="w-full rounded-xl border border-[#ecdcc9]" /></div>
@@ -157,9 +182,8 @@ export function ClientProfile({ clientKey }: { clientKey: string }) {
                   <thead><tr className="border-b border-[#ecdcc9] text-xs uppercase text-[#8a7766]"><th className="py-1.5 pr-2">Planet</th><th className="pr-2">Sign</th><th className="pr-2">House</th><th>Nakshatra</th></tr></thead>
                   <tbody>{k.planets.map((p) => (<tr key={p.name} className="border-b border-[#f1e6d5]"><td className="py-1.5 pr-2 font-bold" style={{ color: p.color }}>{p.name}{p.retro ? " ᴿ" : ""}</td><td className="pr-2">{p.sign}</td><td className="pr-2">{p.house}</td><td>{p.nakshatra}</td></tr>))}</tbody>
                 </table></div>
-                {!computed.placeFound && <p className="text-xs text-amber-800">Birth place “{withBirth?.place}” is not in the city list — Lucknow coordinates were used for this chart.</p>}
                 <div className="flex flex-wrap gap-2 pt-1">
-                  {tools.map(([p, l]) => <button key={p} type="button" onClick={() => openTool(p, withBirth!.dob, withBirth!.tob, withBirth!.place)} className={`${btn} border border-[#e7d6c0] bg-white text-[#5a4538] hover:border-[#c8902c]`}>{l} →</button>)}
+                  {tools.map(([p, l]) => <button key={p} type="button" onClick={() => openTool(p, withBirth!.dob, withBirth!.tob, withBirth!.place, exact)} className={`${btn} border border-[#e7d6c0] bg-white text-[#5a4538] hover:border-[#c8902c]`}>{l} →</button>)}
                 </div>
               </div>
             </div>
@@ -196,7 +220,7 @@ export function ClientProfile({ clientKey }: { clientKey: string }) {
             {recs.map((r) => {
               const isOpen = !!open[r.id];
               const rems = (r.rows || []).filter((x) => x.planet && x.remedies?.length);
-              const gems = (r.gemstones || []).filter((g) => g.stone);
+              const gems = (r.gemstones || []).filter((g) => g.stone || g.rudraksha);
               return (
                 <li key={r.id} className="rounded-2xl border border-[#ecdcc9]">
                   <button type="button" aria-expanded={isOpen} onClick={() => setOpen({ ...open, [r.id]: !isOpen })} className="flex w-full flex-wrap items-center justify-between gap-2 px-4 py-3 text-left">
@@ -215,7 +239,7 @@ export function ClientProfile({ clientKey }: { clientKey: string }) {
                       {gems.length > 0 && (
                         <div><p className="mb-1 text-xs font-bold uppercase tracking-wide text-[#8b2222]">Ratna</p>
                           <ul className="space-y-1">{gems.map((g, i) => (
-                            <li key={i} className="rounded-lg bg-[#fff6e0] px-3 py-2"><b>{g.planet}</b> → {g.stone}{[g.weight, g.metal, g.finger, g.day].filter(Boolean).map((v) => ` · ${v}`).join("")}{g.price ? ` · ₹${g.price.toLocaleString("en-IN")}` : g.rateLabel ? ` · ${g.rateLabel}` : ""}</li>
+                            <li key={i} className="rounded-lg bg-[#fff6e0] px-3 py-2"><b>{g.planet || "—"}</b> → {g.stone || "Rudraksha"}{[g.stone && g.weight, g.stone && g.metal, g.stone && g.finger, g.stone && g.day, g.rudraksha && `Rudraksha: ${g.rudraksha}`].filter(Boolean).map((v) => ` · ${v}`).join("")}{g.price ? ` · ₹${g.price.toLocaleString("en-IN")}` : g.rateLabel ? ` · ${g.rateLabel}` : ""}</li>
                           ))}</ul></div>
                       )}
                       {r.anushthan && r.anushthan.length > 0 && (
@@ -243,6 +267,7 @@ const blank = (): FamilyMember => ({ id: "", name: "", relation: "Spouse", gende
 
 function FamilySection({ family, onChange, disabled }: { family: FamilyMember[]; onChange: (f: FamilyMember[]) => void; disabled: boolean }) {
   const [form, setForm] = useState<FamilyMember | null>(null);
+  const [formPlace, setFormPlace] = useState<Place | null>(null);
   const set = (p: Partial<FamilyMember>) => setForm((f) => (f ? { ...f, ...p } : f));
   const submit = () => {
     if (!form || !form.name.trim()) return;
@@ -264,10 +289,9 @@ function FamilySection({ family, onChange, disabled }: { family: FamilyMember[];
           <label className="text-xs font-semibold text-[#5a4538]">Gender<select value={form.gender} onChange={(e) => set({ gender: e.target.value })} className={`${input} mt-1`}><option value="">—</option>{Object.keys(GENDER).map((g) => <option key={g} value={g}>{GENDER[g]}</option>)}</select></label>
           <label className="text-xs font-semibold text-[#5a4538]">Date of birth<input type="date" value={form.dob} onChange={(e) => set({ dob: e.target.value })} className={`${input} mt-1`} /></label>
           <label className="text-xs font-semibold text-[#5a4538]">Time of birth<input type="time" value={form.tob} onChange={(e) => set({ tob: e.target.value })} className={`${input} mt-1`} /></label>
-          <label className="text-xs font-semibold text-[#5a4538]">Place of birth<input list="cp-cities" value={form.place} onChange={(e) => set({ place: e.target.value })} maxLength={80} className={`${input} mt-1`} /></label>
+          <div className="text-xs font-semibold text-[#5a4538]">Place of birth<PlaceSearch value={form.place} place={formPlace ?? cachedPlace(form.place)} date={form} onChange={(t, p) => { set({ place: t }); setFormPlace(p); }} className={`${input} mt-1 font-normal`} /></div>
           <label className="text-xs font-semibold text-[#5a4538]">Mobile (optional)<input inputMode="tel" value={form.mobile} onChange={(e) => set({ mobile: e.target.value })} maxLength={20} className={`${input} mt-1`} /></label>
           <label className="text-xs font-semibold text-[#5a4538] sm:col-span-2 lg:col-span-4">Note<input value={form.notes} onChange={(e) => set({ notes: e.target.value })} maxLength={300} className={`${input} mt-1`} /></label>
-          <datalist id="cp-cities">{CITIES.map((c) => <option key={c.name} value={c.name} />)}</datalist>
           <div className="flex gap-2 sm:col-span-2 lg:col-span-4">
             <button type="submit" className={`${btn} bg-[#8b2222] text-white hover:bg-[#701c1c]`}>{family.some((m) => m.id === form.id) ? "Update member" : "Add member"}</button>
             <button type="button" onClick={() => setForm(null)} className={`${btn} border border-[#e7d6c0] bg-white text-[#5a4538]`}>Cancel</button>

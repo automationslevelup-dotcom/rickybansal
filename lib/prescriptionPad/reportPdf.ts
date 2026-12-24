@@ -3,7 +3,7 @@
 // pdf-lib ships transpiled async code referencing global regeneratorRuntime.
 import "regenerator-runtime/runtime";
 import { PDFDocument, rgb, type PDFFont, type PDFImage, type PDFPage } from "pdf-lib";
-import fontkit from "@pdf-lib/fontkit";
+import fontkit from "./fontkitSafe";
 import { PAGE, CONTENT, MM_TO_PT } from "./config";
 import { loadAsset, makeMeasure, drawTextPt, drawBanner, preloadPdfAssets, FONT_URL, type Rgb } from "./pdfUtil";
 import { drawCoverPage } from "./coverPage";

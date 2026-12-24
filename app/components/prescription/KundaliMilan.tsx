@@ -1,7 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { CITIES } from "@/lib/calculators";
+import { cityByName, type Place } from "@/lib/place";
+import { offsetForLocal } from "@/lib/timezone";
+import { PlaceSearch } from "./PlaceSearch";
 import { RemedyPicker } from "./RemedyPicker";
 import { generateReportPdf, svgToPng, downloadBlob, shareOrDownloadPdf, type ReportBlock } from "@/lib/prescriptionPad/reportPdf";
 
@@ -9,14 +11,14 @@ const ASTRO = "Vedic Divine Astro";
 const FOOTER = "Vedic Divine Astro";
 const fmtDMY = (ymd: string) => { if (!ymd) return ""; const [y, m, d] = ymd.split("-"); return d ? `${d}/${m}/${y}` : ymd; };
 
-type Person = { name: string; dob: string; tob: string; place: string; gender: string };
+type Person = { name: string; dob: string; tob: string; place: string; loc: Place | null; gender: string };
 type Koot = { key: string; name: string; max: number; obtained: number; area: string };
 type Result = {
   boy: { chart: string }; girl: { chart: string };
   milan: { koots: Koot[]; total: number; verdict: string };
 };
 
-const blank = (gender: string): Person => ({ name: "", dob: "", tob: "", place: "Lucknow", gender });
+const blank = (gender: string): Person => ({ name: "", dob: "", tob: "", place: "Lucknow", loc: cityByName("Lucknow"), gender });
 
 export function KundaliMilan({ onBack }: { onBack: () => void }) {
   const [boy, setBoy] = useState<Person>(blank("पुरुष"));
@@ -26,8 +28,6 @@ export function KundaliMilan({ onBack }: { onBack: () => void }) {
   const [pdfBusy, setPdfBusy] = useState<"pdf" | "share" | null>(null);
   const [error, setError] = useState("");
   const [remedies, setRemedies] = useState<string[]>([]);
-
-  const cityOf = (name: string) => CITIES.find((c) => c.name.toLowerCase() === name.toLowerCase());
 
   const generate = async () => {
     setError("");
@@ -39,9 +39,13 @@ export function KundaliMilan({ onBack }: { onBack: () => void }) {
       setError("कृपया लड़के और लड़की — दोनों का जन्म स्थान भरें।");
       return;
     }
+    if (!boy.loc || !girl.loc) { setError("कृपया जन्म स्थान सूची में से चुनें।"); return; }
     setBusy(true);
     try {
-      const mk = (p: Person) => { const c = cityOf(p.place); return { dob: p.dob, tob: p.tob, place: p.place, lat: c?.lat, lon: c?.lon, tzone: c?.tzone }; };
+      const mk = (p: Person) => {
+        const [y, m, d] = p.dob.split("-").map(Number), [hh, mm] = p.tob.split(":").map(Number);
+        return { dob: p.dob, tob: p.tob, place: p.place, lat: p.loc!.lat, lon: p.loc!.lon, tz: p.loc!.tz, tzone: offsetForLocal(p.loc!.tz, y, m, d, hh, mm) };
+      };
       const r = await fetch("/api/guna-milan", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ boy: mk(boy), girl: mk(girl) }) });
       const j = await r.json();
       if (j.ok) setResult(j);
@@ -91,7 +95,7 @@ export function KundaliMilan({ onBack }: { onBack: () => void }) {
         <div className="sm:col-span-2"><label className={lbl}>नाम</label><input className={inp} value={p.name} onChange={(e) => set({ name: e.target.value })} /></div>
         <div><label className={lbl}>जन्म तिथि</label><input type="date" className={inp} value={p.dob} onChange={(e) => set({ dob: e.target.value })} /></div>
         <div><label className={lbl}>जन्म समय</label><input type="time" className={inp} value={p.tob} onChange={(e) => set({ tob: e.target.value })} /></div>
-        <div><label className={lbl}>जन्म स्थान</label><input list="milan-cities" className={inp} value={p.place} onChange={(e) => set({ place: e.target.value })} /></div>
+        <div><label className={lbl}>जन्म स्थान</label><PlaceSearch className={inp} value={p.place} place={p.loc} date={p} onChange={(place, loc) => set({ place, loc })} ariaLabel="जन्म स्थान" /></div>
         <div><label className={lbl}>लिंग</label><select className={inp} value={p.gender} onChange={(e) => set({ gender: e.target.value })}><option>पुरुष</option><option>स्त्री</option><option>अन्य</option></select></div>
       </div>
     </div>
@@ -100,7 +104,6 @@ export function KundaliMilan({ onBack }: { onBack: () => void }) {
   return (
     <div className="mx-auto w-full max-w-[1120px] px-3 py-5">
       <style>{`@media print { .rx-noprint{display:none!important} }`}</style>
-      <datalist id="milan-cities">{CITIES.map((c) => <option key={c.name} value={c.name} />)}</datalist>
 
       <div className="rx-noprint mb-4 flex items-center justify-between gap-3">
         <button onClick={onBack} className="rounded-lg border border-ink/20 bg-white px-3 py-2 text-sm font-semibold text-ink/70">← वापस</button>

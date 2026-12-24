@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { COOKIE_NAME, verifyToken } from "@/lib/auth";
+import { validPlace } from "@/lib/place";
 import { PrescriptionPad, type PadInitial } from "../components/prescription/PrescriptionModule";
 
 export const metadata: Metadata = {
@@ -25,7 +26,8 @@ export default async function PrescriptionPadPage({ searchParams }: { searchPara
     gender: ["पुरुष", "स्त्री", "अन्य"].includes(gender) ? gender : undefined,
     dob: /^\d{4}-\d{2}-\d{2}$/.test(dob) ? dob : undefined,
     tob: /^\d{2}:\d{2}$/.test(tob) ? tob : undefined,
-    place: one(sp.place).slice(0, 80) || undefined,
+    place: one(sp.place).slice(0, 120) || undefined,
+    location: (sp.lat && validPlace({ label: one(sp.place).slice(0, 120), lat: Number(one(sp.lat)), lon: Number(one(sp.lon)), tz: one(sp.tz) })) || undefined,
     records: one(sp.records) === "1" || undefined,
     open: /^[\w-]{1,64}$/.test(one(sp.open)) ? one(sp.open) : undefined,
   };

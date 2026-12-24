@@ -63,7 +63,10 @@ export function parseRich(src: string): RichPara[] {
       const stl = el.style;
       if (stl) {
         const fw = stl.fontWeight; if (fw === "bold" || +fw >= 600) next.bold = true;
-        if (stl.fontStyle === "italic") next.italic = true;
+        else if (fw === "normal" || (fw && +fw < 600)) next.bold = false;
+        // browsers write `font-style: normal` inside an <i> when part of an italic text is switched back
+        if (/^(italic|oblique)/.test(stl.fontStyle)) next.italic = true;
+        else if (stl.fontStyle === "normal") next.italic = false;
         if ((stl.textDecoration || "").includes("underline") || (stl.textDecorationLine || "").includes("underline")) next.underline = true;
         next.color = normColor(stl.color) ?? next.color;
       }
@@ -129,9 +132,26 @@ export function layoutRich(m: Measure, src: string, prefix: string, maxWmm: numb
   const paras = parseRich(src);
   if (prefix) paras[0] = [{ text: prefix }, ...paras[0]];
   const maxPt = maxWmm * 2.834645669;
+  return paras.flatMap((para) => layoutPara(m, para, maxPt, size));
+}
+
+/** Notes with "1." "2." … lines: the number stands alone and wrapped lines align under the text. */
+export function layoutNotes(m: Measure, src: string, maxWmm: number, numWmm: number, size: number): { num: string; lines: RichLine[] }[] {
+  return parseRich(src).map((para) => {
+    const lead = para.map((r) => r.text).join("").match(/^\s*(\d{1,2}[.)])\s*/);
+    let runs = para;
+    if (lead) {
+      let cut = lead[0].length;
+      runs = para.flatMap((r) => { const n = Math.min(cut, r.text.length); cut -= n; return n < r.text.length ? [{ ...r, text: r.text.slice(n) }] : []; });
+    }
+    return { num: lead ? lead[1].replace(")", ".") : "", lines: layoutPara(m, runs, (maxWmm - (lead ? numWmm : 0)) * 2.834645669, size) };
+  });
+}
+
+function layoutPara(m: Measure, para: RichPara, maxPt: number, size: number): RichLine[] {
   const space = m.pt(" ", size);
   const out: RichLine[] = [];
-  for (const para of paras) {
+  {
     let line: RichLine = [], lineW = 0;
     const flush = () => { out.push(line); line = []; lineW = 0; };
     // split runs into words; a word touching the previous run (no whitespace between) is "glued"
@@ -141,7 +161,7 @@ export function layoutRich(m: Measure, src: string, prefix: string, maxWmm: numb
       for (const part of parts) {
         if (!part) continue;
         if (/^\s+$/.test(part)) { glueNext = false; continue; }
-        const ww = m.pt(part, size) * (run.bold ? 1.03 : 1);
+        const ww = m.pt(part, size, run);
         const glue = glueNext && line.length > 0;
         const add = glue ? ww : (line.length ? space + ww : ww);
         if (line.length && lineW + add > maxPt && !glue) { flush(); }

@@ -1,7 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { CITIES } from "@/lib/calculators";
+import { cityByName, type Place } from "@/lib/place";
+import { fmtOffset, offsetForLocal } from "@/lib/timezone";
+import { PlaceSearch } from "./PlaceSearch";
 import { RemedyPicker } from "./RemedyPicker";
 import { generateReportPdf, svgToPng, downloadBlob, shareOrDownloadPdf, type ReportBlock } from "@/lib/prescriptionPad/reportPdf";
 
@@ -34,27 +36,17 @@ export function BirthChildKundali({ onBack }: { onBack: () => void }) {
   const [error, setError] = useState("");
   const [remedies, setRemedies] = useState<string[]>([]);
 
-  const [placeCoords, setPlaceCoords] = useState<{ lat: number; lon: number; tzone: number } | null>(null);
-
-  const geocodePlace = async (placeName: string) => {
-    const city = CITIES.find((x) => x.name.toLowerCase() === placeName.toLowerCase());
-    if (city) { setPlaceCoords({ lat: city.lat, lon: city.lon, tzone: 5.5 }); return; }
-    try {
-      const r = await fetch(`https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(placeName + " India")}&format=json&limit=1&countrycodes=in`, { headers: { "Accept-Language": "en" } });
-      const j = await r.json();
-      if (Array.isArray(j) && j.length > 0) setPlaceCoords({ lat: parseFloat(j[0].lat), lon: parseFloat(j[0].lon), tzone: 5.5 });
-    } catch { /* fallback to server default */ }
-  };
+  const [loc, setLoc] = useState<Place | null>(cityByName("Lucknow"));
 
   const generate = async () => {
     setError("");
     if (!c.name.trim() || !c.dob || !c.tob) { setError("कृपया बच्चे का नाम, जन्म तिथि व समय भरें।"); return; }
     if (!c.place.trim()) { setError("कृपया जन्म स्थान भरें।"); return; }
+    if (!loc) { setError("कृपया जन्म स्थान सूची में से चुनें।"); return; }
     setBusy(true);
     try {
-      const city = CITIES.find((x) => x.name.toLowerCase() === c.place.toLowerCase());
-      const coords = placeCoords || (city ? { lat: city.lat, lon: city.lon, tzone: city.tzone } : null);
-      const r = await fetch("/api/birth-kundali", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dob: c.dob, tob: c.tob, place: c.place, lat: coords?.lat, lon: coords?.lon, tzone: coords?.tzone }) });
+      const [y, m, d] = c.dob.split("-").map(Number), [hh, mm] = c.tob.split(":").map(Number);
+      const r = await fetch("/api/birth-kundali", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dob: c.dob, tob: c.tob, place: c.place, lat: loc.lat, lon: loc.lon, tz: loc.tz, tzone: offsetForLocal(loc.tz, y, m, d, hh, mm) }) });
       const j = await r.json();
       if (j.ok) setData(j); else setError(j.message || "कुंडली नहीं बन सकी।");
     } catch { setError("नेटवर्क त्रुटि — दोबारा प्रयास करें।"); }
@@ -73,7 +65,7 @@ export function BirthChildKundali({ onBack }: { onBack: () => void }) {
         ["जन्म तिथि", fmtDMY(c.dob)], ["जन्म समय", c.tob],
         ["जन्म स्थान", c.place], ["अयनांश", data.meta.ayanamsa],
         ["अक्षांश", String(data.meta.lat)], ["देशांतर", String(data.meta.lon)],
-        ["समय क्षेत्र", `+${data.meta.tzone}`],
+        ["समय क्षेत्र", fmtOffset(data.meta.tzone)],
       ] },
       { type: "heading", text: "पंचांग" },
       { type: "kv", rows: [
@@ -124,7 +116,6 @@ export function BirthChildKundali({ onBack }: { onBack: () => void }) {
   return (
     <div className="mx-auto w-full max-w-[1000px] px-3 py-5">
       <style>{`@media print{.rx-noprint{display:none!important}}`}</style>
-      <datalist id="child-cities">{CITIES.map((x) => <option key={x.name} value={x.name} />)}</datalist>
 
       <div className="rx-noprint mb-4 flex flex-wrap items-center justify-between gap-2">
         <button onClick={onBack} className="rounded-lg border border-ink/20 bg-white px-3 py-2 text-sm font-semibold text-ink/70">← वापस</button>
@@ -147,13 +138,7 @@ export function BirthChildKundali({ onBack }: { onBack: () => void }) {
           <div><label className={lbl}>जन्म समय</label><input type="time" className={inp} value={c.tob} onChange={(e) => setC({ ...c, tob: e.target.value })} /></div>
           <div>
             <label className={lbl}>जन्म स्थान</label>
-            <input
-              list="child-cities"
-              className={inp}
-              value={c.place}
-              onChange={(e) => { setC({ ...c, place: e.target.value }); setPlaceCoords(null); }}
-              onBlur={(e) => { if (e.target.value.trim().length >= 2) geocodePlace(e.target.value.trim()); }}
-            />
+            <PlaceSearch className={inp} value={c.place} place={loc} date={c} onChange={(place, p) => { setC({ ...c, place }); setLoc(p); }} ariaLabel="जन्म स्थान" />
           </div>
           <div><label className={lbl}>लिंग</label><select className={inp} value={c.gender} onChange={(e) => setC({ ...c, gender: e.target.value })}><option>पुरुष</option><option>स्त्री</option><option>अन्य</option></select></div>
         </div>
@@ -168,7 +153,7 @@ export function BirthChildKundali({ onBack }: { onBack: () => void }) {
             <div className="grid grid-cols-2 gap-x-4 gap-y-1 sm:grid-cols-3">
               <KV k="नाम" v={c.name} /><KV k="लिंग" v={c.gender} /><KV k="जन्म तिथि" v={fmtDMY(c.dob)} />
               <KV k="समय" v={c.tob} /><KV k="स्थान" v={c.place} /><KV k="अयनांश" v={data.meta.ayanamsa} />
-              <KV k="अक्षांश" v={String(data.meta.lat)} /><KV k="देशांतर" v={String(data.meta.lon)} /><KV k="समय क्षेत्र" v={`+${data.meta.tzone}`} />
+              <KV k="अक्षांश" v={String(data.meta.lat)} /><KV k="देशांतर" v={String(data.meta.lon)} /><KV k="समय क्षेत्र" v={fmtOffset(data.meta.tzone)} />
             </div>
           </div>
 

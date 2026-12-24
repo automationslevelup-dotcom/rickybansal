@@ -130,12 +130,13 @@ export function computePanchang(p: PanchangInput) {
   // Instant of local midnight, as UTC, to anchor the day's rise/set search.
   const startUTC = new Date(Date.UTC(p.year, p.month - 1, p.day, 0, 0, 0) - tz * 3600 * 1000);
 
-  const sr = A.SearchRiseSet(A.Body.Sun, obs, +1, startUTC, 1.2);
+  // Limits of 1 day keep the result on the asked calendar date; near the poles there may be none.
+  const sr = A.SearchRiseSet(A.Body.Sun, obs, +1, startUTC, 1);
   const sunriseDate = sr ? sr.date : new Date(startUTC.getTime() + 6 * 3600 * 1000);
-  const ss = A.SearchRiseSet(A.Body.Sun, obs, -1, sunriseDate, 1.2);
+  const ss = A.SearchRiseSet(A.Body.Sun, obs, -1, sunriseDate, 1);
   const sunsetDate = ss ? ss.date : new Date(sunriseDate.getTime() + 12 * 3600 * 1000);
-  const mr = A.SearchRiseSet(A.Body.Moon, obs, +1, startUTC, 1.2);
-  const ms = A.SearchRiseSet(A.Body.Moon, obs, -1, startUTC, 1.2);
+  const mr = A.SearchRiseSet(A.Body.Moon, obs, +1, startUTC, 1);
+  const ms = A.SearchRiseSet(A.Body.Moon, obs, -1, startUTC, 1);
 
   // Panchang elements at sunrise (standard).
   const at = sunriseDate;
@@ -162,21 +163,23 @@ export function computePanchang(p: PanchangInput) {
   const wd = new Date(sunriseDate.getTime() + tz * 3600 * 1000).getUTCDay();
   const dayLen = sunsetDate.getTime() - sunriseDate.getTime();
   const part = dayLen / 8;
+  const hasDay = !!(sr && ss); // polar day / polar night: no sunrise-based timings exist
   const seg = (n1: number) => {
+    if (!hasDay) return "—";
     const s = new Date(sunriseDate.getTime() + (n1 - 1) * part);
     return fmtRange(s, new Date(s.getTime() + part), tz);
   };
   const mu = dayLen / 15;
   const abhStart = new Date(sunriseDate.getTime() + 7 * mu);
-  const abhijit = fmtRange(abhStart, new Date(abhStart.getTime() + mu), tz);
+  const abhijit = !hasDay ? "—" : fmtRange(abhStart, new Date(abhStart.getTime() + mu), tz);
 
   return {
     tithi: { details: { tithi_name: tithiName } },
     nakshatra: { details: { nak_name: NAKSHATRAS[nakIdx] } },
     yog: { details: { yog_name: YOGAS[yogaIdx] } },
     karan: { details: { karan_name: karanaName } },
-    sunrise: fmtTime(sunriseDate, tz),
-    sunset: fmtTime(sunsetDate, tz),
+    sunrise: fmtTime(sr ? sunriseDate : null, tz),
+    sunset: fmtTime(ss ? sunsetDate : null, tz),
     moonrise: fmtTime(mr ? mr.date : null, tz),
     moonset: fmtTime(ms ? ms.date : null, tz),
     rahukaal: seg(RAHU_PART[wd]),
