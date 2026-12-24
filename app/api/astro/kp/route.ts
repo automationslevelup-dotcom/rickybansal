@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireAuth, readJson } from "@/lib/astro/guard";
 import { parseBirth } from "@/lib/astro/input";
 import { computeKpChart, houseSignificators, planetSignifications, rulingPlanets, evaluateEvents } from "@/lib/astro/kp";
+import { offsetAtInstant, offsetForLocal } from "@/lib/timezone";
 import { readAstro } from "@/lib/astro/repo";
 import type { AstroSettings, KpEventRule } from "@/lib/astro/defaults";
 
@@ -21,9 +22,10 @@ export async function POST(req: Request) {
     const chart = computeKpChart(pb.birth, rahu);
 
     // ruling planets: for the given local moment (default: now) at the birth place
-    const tz = pb.birth.tzone;
     let at = new Date();
+    let tz = pb.tz ? offsetAtInstant(pb.tz, at) : pb.birth.tzone; // offset NOW, not at birth (summer time)
     const m = String(b.rulingAt || "").match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/);
+    if (m && pb.tz) tz = offsetForLocal(pb.tz, +m[1], +m[2], +m[3], +m[4], +m[5]);
     if (m) at = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) - tz * 3600 * 1000);
     const ruling = rulingPlanets(at, pb.birth.lat, pb.birth.lon, tz, rahu);
 
