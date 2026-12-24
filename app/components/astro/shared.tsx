@@ -1,30 +1,43 @@
 "use client";
 
 import { useEffect, useState, type ReactNode } from "react";
-import { CITIES } from "@/lib/calculators";
+import { PlaceSearch } from "../prescription/PlaceSearch";
+import { cityByName, resolvePlace, validPlace, type Place } from "@/lib/place";
 
 /* ---------------- birth form ---------------- */
 
-export interface BirthForm { dob: string; tob: string; place: string; custom: boolean; lat: string; lon: string; tzone: string }
+export interface BirthForm { dob: string; tob: string; place: string; custom: boolean; lat: string; lon: string; tzone: string; /** IANA zone of the chosen place */ tz?: string }
 export const EMPTY_BIRTH: BirthForm = { dob: "", tob: "", place: "Lucknow", custom: false, lat: "", lon: "", tzone: "5.5" };
 const LS_KEY = "tathastu_astro_birth_v1";
 
 export function useBirth() {
   const [b, setB] = useState<BirthForm>(EMPTY_BIRTH);
   useEffect(() => {
-    try { const raw = localStorage.getItem(LS_KEY); if (raw) setB({ ...EMPTY_BIRTH, ...JSON.parse(raw) }); } catch { /* storage unavailable */ }
+    let saved: BirthForm = EMPTY_BIRTH;
+    try { const raw = localStorage.getItem(LS_KEY); if (raw) saved = { ...EMPTY_BIRTH, ...JSON.parse(raw) }; } catch { /* storage unavailable */ }
+    setB(saved);
+    // older saves hold only the place name → look its coordinates up once
+    if (!saved.custom && !birthPlace(saved)) resolvePlace(saved.place).then((p) => { if (p) setB((x) => (x.place === saved.place && !x.custom ? withPlace(x, x.place, p) : x)); });
   }, []);
-  useEffect(() => { try { localStorage.setItem(LS_KEY, JSON.stringify(b)); } catch { /* ignore */ } }, [b]);
+  useEffect(() => { if (b === EMPTY_BIRTH) return; try { localStorage.setItem(LS_KEY, JSON.stringify(b)); } catch { /* ignore */ } }, [b]);
   return [b, setB] as const;
 }
 
+export function birthPlace(b: BirthForm): Place | null {
+  return (b.tz && b.lat !== "" ? validPlace({ label: b.place, lat: Number(b.lat), lon: Number(b.lon), tz: b.tz }) : null) ?? cityByName(b.place);
+}
+const withPlace = (b: BirthForm, text: string, p: Place | null): BirthForm =>
+  ({ ...b, place: text, lat: p ? String(p.lat) : "", lon: p ? String(p.lon) : "", tz: p?.tz });
+
 export function birthBody(b: BirthForm): Record<string, unknown> {
-  return { dob: b.dob, tob: b.tob, place: b.place, ...(b.custom ? { lat: b.lat, lon: b.lon, tzone: b.tzone } : {}) };
+  const p = b.custom ? null : birthPlace(b);
+  return { dob: b.dob, tob: b.tob, place: b.place, ...(b.custom ? { lat: b.lat, lon: b.lon, tzone: b.tzone } : p ? { lat: p.lat, lon: p.lon, tz: p.tz } : {}) };
 }
 export function birthError(b: BirthForm): string {
   if (!b.dob) return "Enter the date of birth.";
   if (!b.tob) return "Enter the time of birth (24-hour).";
   if (b.custom && (b.lat === "" || b.lon === "" || Number.isNaN(Number(b.lat)) || Number.isNaN(Number(b.lon)))) return "Enter valid latitude and longitude.";
+  if (!b.custom && !birthPlace(b)) return "Choose the birth place from the list.";
   return "";
 }
 
@@ -44,12 +57,12 @@ export function BirthFormCard({ value, onChange, onSubmit, busy, submitLabel = "
         <label className="text-xs font-semibold text-ink/70">Time of birth (24h)
           <input type="time" required value={value.tob} onChange={(e) => set({ tob: e.target.value })} className={`${inp} mt-1`} />
         </label>
-        <label className="text-xs font-semibold text-ink/70">Place
-          <select value={value.place} disabled={value.custom} onChange={(e) => set({ place: e.target.value })} className={`${inp} mt-1 disabled:opacity-50`}>
-            {CITIES.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
-          </select>
-        </label>
-        <div className="flex items-end">
+        <div className="text-xs font-semibold text-ink/70">Place
+          {value.custom
+            ? <p className="mt-1 py-2 text-sm font-normal text-ink/60">Using the coordinates below</p>
+            : <PlaceSearch value={value.place} place={birthPlace(value)} date={value} onChange={(t, p) => onChange(withPlace(value, t, p))} className={`${inp} mt-1 font-normal`} />}
+        </div>
+        <div className="flex items-start sm:pt-5">
           <button type="submit" disabled={busy} className="w-full rounded-lg bg-[#8a2020] px-4 py-2.5 text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#6f1818] disabled:opacity-60">
             {busy ? "Calculating…" : submitLabel}
           </button>
@@ -57,7 +70,7 @@ export function BirthFormCard({ value, onChange, onSubmit, busy, submitLabel = "
       </div>
       <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
         <label className="flex items-center gap-2 text-xs font-semibold text-ink/70">
-          <input type="checkbox" checked={value.custom} onChange={(e) => set({ custom: e.target.checked })} /> Use custom coordinates
+          <input type="checkbox" checked={value.custom} onChange={(e) => set({ custom: e.target.checked, tz: undefined })} /> Use custom coordinates
         </label>
         {value.custom && (
           <div className="grid w-full grid-cols-3 gap-2 sm:max-w-md">
