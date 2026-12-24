@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { verifyToken, COOKIE_NAME } from "@/lib/auth";
-import { CITIES } from "@/lib/calculators";
+import { cityByName } from "@/lib/place";
+import { isTimeZone, offsetAtInstant, offsetForLocal } from "@/lib/timezone";
 import { computeKundli, chartSvgDataUri, RASHIS, PLANET_COLORS, isPlanetRetrograde, ayanamsa } from "@/lib/vedic";
 import * as A from "astronomy-engine";
 
@@ -39,6 +40,7 @@ function computeVarshphalChart(
   birth: { y: number; m: number; d: number; hh: number; mm: number },
   lat: number, lon: number, tzone: number,
   wantedAge?: number,
+  tz?: string,
 ) {
   const natalSun = natal.planets.find((p) => p.name === "सूर्य")?.lon;
   if (natalSun === undefined) return null;
@@ -65,6 +67,7 @@ function computeVarshphalChart(
   }
   const age = year - birth.y;
   if (age < 0) return null;
+  if (tz) tzone = offsetAtInstant(tz, at); // the clock in force on the return date
   const local = new Date(at.getTime() + tzone * 3600000 + 30000); // round to nearest minute
   const k = computeKundli({
     day: local.getUTCDate(), month: local.getUTCMonth() + 1, year: local.getUTCFullYear(),
@@ -79,7 +82,7 @@ function computeVarshphalChart(
 
 /**
  * Generate an accurate Lagna Kundali for the prescription pad.
- * Body: { dob: "YYYY-MM-DD", tob: "HH:MM", place: string, lat?, lon?, tzone? }
+ * Body: { dob: "YYYY-MM-DD", tob: "HH:MM", place: string, lat?, lon?, tz? (IANA zone), tzone? (hours) }
  * Returns the full kundali JSON (lagna + every planet's house) and a red
  * North-Indian chart (data URI) to drop straight into the pad.
  */
@@ -101,15 +104,19 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "invalid_birth", message: "Valid date of birth required." }, { status: 400 });
   }
 
-  // Coordinates: explicit lat/lon win, else look up the named place, else Lucknow.
-  let lat = Number(b.lat);
-  let lon = Number(b.lon);
-  let tzone = Number(b.tzone) || 5.5;
-  if (!lat || !lon) {
-    const city = CITIES.find((c) => c.name.toLowerCase() === String(b.place || "").toLowerCase()) ?? CITIES.find((c) => c.name === "Lucknow") ?? CITIES[0];
-    lat = city.lat;
-    lon = city.lon;
-    tzone = city.tzone;
+  // Coordinates: explicit lat/lon win, else the built-in city with that exact name.
+  // An unknown place is an error — never a silent chart for some other city.
+  const num = (v: unknown) => (v === undefined || v === null || v === "" ? NaN : Number(v));
+  let lat = num(b.lat), lon = num(b.lon), tzone = num(b.tzone);
+  let tz: string | undefined = isTimeZone(b.tz) ? b.tz : undefined;
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+    const city = cityByName(String(b.place || ""));
+    if (!city) return NextResponse.json({ error: "unknown_place", message: "Choose the birth place from the list." }, { status: 400 });
+    lat = city.lat; lon = city.lon; tz = city.tz;
+  }
+  if (tz) tzone = offsetForLocal(tz, y, m, d, hh || 0, mm || 0);
+  if (!Number.isFinite(tzone) || Math.abs(lat) > 90 || Math.abs(lon) > 180 || Math.abs(tzone) > 16) {
+    return NextResponse.json({ error: "invalid_place", message: "The location or its time zone is not valid." }, { status: 400 });
   }
 
   try {
@@ -131,7 +138,7 @@ export async function POST(req: Request) {
       // House relative to natal lagna
       const houseRelNatal = ((p.rashi - k.asc_rashi + 12) % 12) + 1;
       const isNode = p.name === "राहु" ? "rahu" : p.name === "केतु" ? "ketu" : null;
-      const retro = isPlanetRetrograde(PLANET_BODY_MAP[p.name], isNode, ist);
+      const retro = isPlanetRetrograde(PLANET_BODY_MAP[p.name], isNode, new Date());
       return {
         name: p.name,
         rashi: RASHIS[p.rashi],
@@ -148,12 +155,13 @@ export async function POST(req: Request) {
     let varshphal: ReturnType<typeof computeVarshphalChart> = null;
     try {
       const reqAge = Math.round(Number(b.vpAge));
-      varshphal = computeVarshphalChart(k, { y, m, d, hh: hh || 0, mm: mm || 0 }, lat, lon, tzone, Number.isFinite(reqAge) && reqAge >= 1 && reqAge <= 120 ? reqAge : undefined);
+      varshphal = computeVarshphalChart(k, { y, m, d, hh: hh || 0, mm: mm || 0 }, lat, lon, tzone, Number.isFinite(reqAge) && reqAge >= 1 && reqAge <= 120 ? reqAge : undefined, tz);
     } catch { varshphal = null; }
 
     return NextResponse.json({
       ok: true,
       kundali: k,
+      tzone, // offset used, hours
       varshphal,
       chart: chartSvgDataUri(k, "D1", "#a01414"),
       d9: chartSvgDataUri(k, "D9", "#a01414"),     // Navamsa — UI only
