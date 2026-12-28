@@ -129,6 +129,14 @@ export const SIGNATURE = {
   widthMm: 32,
   rightMm: CONTENT.rightMm,
 };
+/** Printed at the foot of the last page of every PDF (prescription, Kundali Milan, child birth). */
+export const CLOSING = {
+  disclaimerLabel: "Disclaimer:-",
+  disclaimer: "Consultations are for spiritual and astrological guidance and should not be considered a substitute for professional medical, legal, financial or other licensed professional advice.",
+  wish: "Best Wishes for Your Prosperous Life!",
+  name: "RICKY BANSAL",
+  title: "ASTROLOGER & SPIRITUAL GUIDE",
+};
 /** PDF: cap the Anushthan table to the first N selected rows. */
 export const ANUSHTHAN_PRINT_LIMIT = 3;
 

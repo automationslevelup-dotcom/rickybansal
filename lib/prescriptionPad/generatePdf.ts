@@ -24,7 +24,7 @@ import { HOUSE_NUMBER_POS, layoutHouse } from "../chartLayout";
 export { preloadPdfAssets } from "./pdfUtil";
 import {
   PAGE, CONTENT, BANNER, ABOUT_PAGE, CALIBRATION, KUNDALI_GRID, REPORT_BG, REPORT_COVER,
-  DASHA_ORDER, SIGNATURE, ANUSHTHAN_PRINT_LIMIT, REMEDY_BLOCK, PLANET_COLORS, DEFAULT_TEXT_COLOR, MM_TO_PT, type PdfMode,
+  DASHA_ORDER, SIGNATURE, CLOSING, ANUSHTHAN_PRINT_LIMIT, REMEDY_BLOCK, PLANET_COLORS, DEFAULT_TEXT_COLOR, MM_TO_PT, type PdfMode,
 } from "./config";
 
 const mm = (v: number) => v * MM_TO_PT;
@@ -455,6 +455,28 @@ async function build(data: PrescriptionPdfData, mode: PdfMode, variant: PdfVaria
       page.drawImage(sig, { x: px(SIGNATURE.rightMm - w), y: py(y + 2 + h), width: mm(w), height: mm(h) });
     }
   } catch { /* bad signature file — leave it out */ }
+
+  // ---- disclaimer and good wishes: at the foot of the last page ----
+  {
+    const s = full ? 1 : Math.max(k, 0.8), size = 8.5 * s, lh = 3.7 * s, wine: Rgb = { r: 0.431, g: 0.059, b: 0.11 };
+    const lines = t.wrap(`${CLOSING.disclaimerLabel} ${CLOSING.disclaimer}`, CW - 6, size);
+    const h = 3 + lines.length * lh + 15 * s;
+    need(h);
+    let yy = Math.max(y, BOTTOM - h);
+    const centred = (str: string, dy: number, fs: number, c: Rgb, st: Style) => text(page, str, X + CW / 2 - t.mm(str, fs, st) / 2, yy + dy, fs, c, st);
+    page.drawLine({ start: { x: px(X), y: py(yy) }, end: { x: px(X + CW), y: py(yy) }, thickness: 0.7, color: col(BANNER.lineColor) });
+    yy += 3;
+    lines.forEach((l, i) => {
+      const label = i === 0 && l.startsWith(CLOSING.disclaimerLabel) ? CLOSING.disclaimerLabel : "", rest = l.slice(label.length), lw = t.mm(label, size, BOLD);
+      const x0 = X + CW / 2 - (lw + t.mm(rest, size)) / 2;
+      text(page, label, x0, yy + 2.4 * s, size, wine, BOLD);
+      text(page, rest, x0 + lw, yy + 2.4 * s, size, DEFAULT_TEXT_COLOR, {});
+      yy += lh;
+    });
+    centred(CLOSING.wish, 4.6 * s, 11.5 * s, wine, { serif: true });
+    centred(CLOSING.name, 9.8 * s, 12.5 * s, wine, { serif: true });
+    centred(CLOSING.title, 13.4 * s, 8 * s, DEFAULT_TEXT_COLOR, BOLD);
+  }
 
   return { doc, pages: doc.getPageCount() };
 }

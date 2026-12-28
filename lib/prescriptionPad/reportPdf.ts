@@ -4,7 +4,7 @@
 import "regenerator-runtime/runtime";
 import { PDFDocument, rgb, type PDFFont, type PDFImage, type PDFPage } from "pdf-lib";
 import fontkit from "./fontkitSafe";
-import { PAGE, CONTENT, MM_TO_PT } from "./config";
+import { PAGE, CONTENT, CLOSING, MM_TO_PT } from "./config";
 import { loadAsset, makeMeasure, drawTextPt, drawBanner, preloadPdfAssets, FONT_URL, type Rgb } from "./pdfUtil";
 import { drawCoverPage } from "./coverPage";
 
@@ -236,6 +236,20 @@ export async function generateReportPdf(doc: ReportDoc): Promise<Blob> {
       y += hMm + 3;
       continue;
     }
+  }
+
+  // ---- disclaimer and good wishes: at the foot of the last page ----
+  {
+    const lines = m.wrap(`${CLOSING.disclaimerLabel} ${CLOSING.disclaimer}`, contentW - 6, 7.5), h = 3 + lines.length * 3.9 + 15;
+    need(h);
+    let yy = Math.max(y, BOTTOM - h);
+    const centred = (s: string, dy: number, size: number, color: Rgb, weight: number) => text(s, LEFT + (contentW - m.mm(s, size)) / 2, yy + dy, size, color, weight);
+    page.drawLine({ start: { x: mm(LEFT), y: yPt(yy) }, end: { x: mm(RIGHT), y: yPt(yy) }, thickness: 0.7, color: BORDER });
+    yy += 3;
+    lines.forEach((l) => { centred(l, 2.6, 7.5, INK, 0.012); yy += 3.9; });
+    centred(CLOSING.wish, 4.4, 10, MAROON, 0.035);
+    centred(CLOSING.name, 9.4, 11, MAROON, 0.05);
+    centred(CLOSING.title, 13.2, 7.5, INK, 0.035);
   }
 
   // page numbers (content pages only — the cover stays clean), tucked left of the lotus
