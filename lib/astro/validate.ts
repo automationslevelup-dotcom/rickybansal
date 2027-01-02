@@ -1,3 +1,4 @@
+import { DEFAULT_RAHU } from "../calcSettings";
 import {
   DEFAULT_SETTINGS, DEFAULT_KP_EVENTS, DEFAULT_LK_AGEMAP, DEFAULT_LK_RULES,
   type AstroKey, type AstroSettings, type KpEventRule, type LkAgeRow, type LkRule,
@@ -24,7 +25,7 @@ export function sanitizeSettings(v: unknown): AstroSettings {
   return {
     chalitDefaultSystem: o.chalitDefaultSystem === "equal" ? "equal" : "sripati",
     equalHouseMode: o.equalHouseMode === "cusp" ? "cusp" : "madhya",
-    kpDefaultRahu: o.kpDefaultRahu === "true" ? "true" : "mean",
+    kpDefaultRahu: o.kpDefaultRahu === "true" || o.kpDefaultRahu === "mean" ? o.kpDefaultRahu : DEFAULT_RAHU,
     kpLevelWeights: [0, 1, 2, 3].map((i) => clampInt(w[i], 0, 100, DEFAULT_SETTINGS.kpLevelWeights[i])) as AstroSettings["kpLevelWeights"],
     lkShowDraftByDefault: o.lkShowDraftByDefault === true,
     lkMinAge: minAge,

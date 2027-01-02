@@ -3,6 +3,8 @@
  * All of it is overridable from the admin screen and stored in MongoDB.
  */
 
+import { DEFAULT_RAHU } from "../calcSettings";
+
 export type ChalitSystem = "sripati" | "equal";
 export type EqualHouseMode = "madhya" | "cusp";
 
@@ -21,7 +23,7 @@ export interface AstroSettings {
 export const DEFAULT_SETTINGS: AstroSettings = {
   chalitDefaultSystem: "sripati",
   equalHouseMode: "madhya",
-  kpDefaultRahu: "mean",
+  kpDefaultRahu: DEFAULT_RAHU,
   kpLevelWeights: [4, 3, 2, 1],
   lkShowDraftByDefault: false,
   lkMinAge: 1,

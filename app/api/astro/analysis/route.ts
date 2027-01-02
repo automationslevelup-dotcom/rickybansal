@@ -1,3 +1,4 @@
+import { DEFAULT_RAHU } from "@/lib/calcSettings";
 import { NextResponse } from "next/server";
 import { requireAuth, readJson } from "@/lib/astro/guard";
 import { parseBirth } from "@/lib/astro/input";
@@ -12,7 +13,7 @@ export async function POST(req: Request) {
   const pb = parseBirth(b);
   if (!pb.ok) return NextResponse.json({ error: "invalid_birth", message: pb.message }, { status: 400 });
   try {
-    const result = computeAnalysis(pb.birth, b.rahu === "true" ? "true" : "mean");
+    const result = computeAnalysis(pb.birth, b.rahu === "true" || b.rahu === "mean" ? b.rahu : DEFAULT_RAHU);
     return NextResponse.json({ ok: true, place: pb.place, result });
   } catch (e) {
     return NextResponse.json({ error: "calc_error", message: (e as Error).message }, { status: 500 });

@@ -1,5 +1,6 @@
 "use client";
 
+import { DEFAULT_RAHU } from "@/lib/calcSettings";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Analysis } from "@/lib/astro/analysis";
 import { BirthFormCard, Notice, Pills, birthBody, birthError, postJson, useBirth } from "./shared";
@@ -9,7 +10,7 @@ type Resp = { ok: true; place: string; result: Analysis };
 /** Birth form + one /api/astro/analysis call. Auto-runs when the pad already stored a birth. */
 export function AnalysisFrame({ submitLabel, intro, children }: { submitLabel: string; intro: string; children: (a: Analysis, place: string) => ReactNode }) {
   const [birth, setBirth] = useBirth();
-  const [rahu, setRahu] = useState<"mean" | "true">("mean");
+  const [rahu, setRahu] = useState<"mean" | "true">(DEFAULT_RAHU);
   const [data, setData] = useState<Resp | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -32,7 +33,7 @@ export function AnalysisFrame({ submitLabel, intro, children }: { submitLabel: s
       <BirthFormCard value={birth} onChange={setBirth} onSubmit={() => run()} busy={busy} submitLabel={submitLabel}>
         <div className="ml-auto flex items-center gap-2">
           <span className="text-xs font-semibold text-ink/70">Rahu</span>
-          <Pills label="Rahu type" value={rahu} options={[["mean", "Mean (default)"], ["true", "True"]]} onChange={(v) => { setRahu(v); if (data) void run(v); }} />
+          <Pills label="Rahu type" value={rahu} options={[["true", "True (default)"], ["mean", "Mean"]]} onChange={(v) => { setRahu(v); if (data) void run(v); }} />
         </div>
       </BirthFormCard>
       {error && <Notice kind="error">{error}</Notice>}

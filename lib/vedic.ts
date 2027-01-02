@@ -8,7 +8,7 @@
  */
 import * as A from "astronomy-engine";
 
-import { calcSettingsFor } from "./calcSettings";
+import { DEFAULT_RAHU, calcSettingsFor } from "./calcSettings";
 import { trueNodeTropOsculating } from "./node";
 const DEG = Math.PI / 180;
 const norm360 = (x: number) => ((x % 360) + 360) % 360;
@@ -92,8 +92,8 @@ function trueRahuTropLon(date: Date): number {
   return trueNodeTropOsculating(date);
 }
 
-/** Rahu tropical longitude for the chosen mode (default mean). */
-function rahuTropLon(date: Date, mode: RahuMode = "mean"): number {
+/** Rahu tropical longitude for the chosen mode (default: DEFAULT_RAHU). */
+function rahuTropLon(date: Date, mode: RahuMode = DEFAULT_RAHU): number {
   return mode === "true" ? trueRahuTropLon(date) : meanRahuTropLon(date);
 }
 
@@ -119,7 +119,7 @@ const fmtRange = (a: Date, b: Date, tz: number) => `${fmtTime(a, tz)} - ${fmtTim
 export interface PanchangInput {
   day: number; month: number; year: number; hour?: number; min?: number;
   lat: number; lon: number; tzone?: number;
-  /** Rahu node: "mean" (default) or "true". */
+  /** Rahu node: "mean" or "true" (default: DEFAULT_RAHU). */
   rahuMode?: RahuMode;
 }
 
@@ -194,7 +194,7 @@ export function computePanchang(p: PanchangInput) {
 export interface KundliInput {
   day: number; month: number; year: number; hour?: number; min?: number;
   lat: number; lon: number; tzone?: number;
-  /** Rahu node: "mean" (default) or "true". Ketu is always Rahu + 180°. */
+  /** Rahu node: "mean" or "true" (default: DEFAULT_RAHU). Ketu is always Rahu + 180°. */
   rahuMode?: RahuMode;
 }
 
@@ -241,7 +241,7 @@ const PLANETS: { key: string; abbr: string; body?: A.Body; node?: "rahu" | "ketu
   { key: "केतु", abbr: "के", node: "ketu" },
 ];
 
-function planetSiderealLon(p: { body?: A.Body; node?: "rahu" | "ketu" }, date: Date, mode: RahuMode = "mean"): number {
+function planetSiderealLon(p: { body?: A.Body; node?: "rahu" | "ketu" }, date: Date, mode: RahuMode = DEFAULT_RAHU): number {
   // Ketu is derived from the SAME Rahu value, so it is exactly 180° opposite in either mode.
   if (p.node === "rahu") return sidereal(rahuTropLon(date, mode), date);
   if (p.node === "ketu") return sidereal(norm360(rahuTropLon(date, mode) + 180), date);
@@ -304,7 +304,7 @@ function computeDasha(moonSid: number, birth: Date, now = new Date()) {
 /** Core kundli details (matches KundaliGenerator.tsx pick() keys) + planet list. */
 export function computeKundli(p: KundliInput) {
   const at = birthInstant(p);
-  const rahuMode: RahuMode = p.rahuMode === "true" ? "true" : "mean";
+  const rahuMode: RahuMode = p.rahuMode ?? DEFAULT_RAHU;
   const ascLon = ascendant(at, p.lat, p.lon);
   const ascRashi = Math.floor(ascLon / 30) % 12;
 
