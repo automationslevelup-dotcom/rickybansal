@@ -20,7 +20,7 @@ test("Lahiri ayanamsa matches Swiss Ephemeris (<0.0005 deg)", () => {
 
 test("planets, ascendant and mean Rahu match Swiss Ephemeris within 0.02 deg", () => {
   for (const c of ref.cases) {
-    const k = computeKundli(c.input);
+    const k = computeKundli({ ...c.input, rahuMode: "mean" });
     assert.ok(diff(k.ascendant_lon, c.asc) < 0.02, `asc ${c.input.year}`);
     for (const [en, hi] of Object.entries(NAMES)) assert.ok(diff(lonOf(k, hi), c.planets[en]) < 0.02, `${en} ${c.input.year}`);
     assert.ok(diff(lonOf(k, "राहु"), c.planets.MeanRahu) < 0.001, `mean Rahu ${c.input.year}`);
@@ -37,13 +37,13 @@ test("true Rahu option matches Swiss true node within 0.05 deg and differs from 
   assert.ok(differs > 0);
 });
 
-test("Ketu is exactly 180 deg from Rahu in both modes; mean is the default", () => {
+test("Ketu is exactly 180 deg from Rahu in both modes; true is the default", () => {
   for (const c of ref.cases) for (const mode of [undefined, "mean", "true"] as const) {
     const k = computeKundli({ ...c.input, rahuMode: mode });
     assert.ok(Math.abs(((lonOf(k, "केतु") - lonOf(k, "राहु") + 360) % 360) - 180) < 1e-9);
   }
-  const d = computeKundli(ref.cases[0].input), m = computeKundli({ ...ref.cases[0].input, rahuMode: "mean" });
-  assert.equal(lonOf(d, "राहु"), lonOf(m, "राहु"));
+  const d = computeKundli(ref.cases[0].input), t = computeKundli({ ...ref.cases[0].input, rahuMode: "true" });
+  assert.equal(lonOf(d, "राहु"), lonOf(t, "राहु"));
 });
 
 test("whole-sign houses: house = sign offset from lagna + 1", () => {
@@ -54,7 +54,7 @@ test("whole-sign houses: house = sign offset from lagna + 1", () => {
 });
 
 test("settings snapshot is returned with every kundli and reflects the mode", () => {
-  const a = computeKundli(ref.cases[0].input), b = computeKundli({ ...ref.cases[0].input, rahuMode: "true" });
+  const a = computeKundli({ ...ref.cases[0].input, rahuMode: "mean" }), b = computeKundli(ref.cases[0].input);
   assert.deepEqual(a.settings, calcSettingsFor("mean"));
   assert.equal(b.settings.rahuMode, "true");
   for (const s of [a.settings, b.settings]) {
@@ -99,4 +99,12 @@ test("Vimshottari: full-length mahadashas span exactly years x 365.25 days, are 
   const cur = md.filter(m => m.status === "current");
   assert.equal(cur.length, 1);
   assert.ok(cur[0].start <= now && now < cur[0].end);
+});
+
+test("default node puts Ketu in the next sign when mean and true straddle a boundary", () => {
+  const input = { day: 25, month: 9, year: 1989, hour: 12, min: 0, lat: 51.48, lon: 0, tzone: 0 };
+  const rashi = (mode?: "mean" | "true") => computeKundli({ ...input, rahuMode: mode }).planets.find((p) => p.name === "केतु")!.rashi;
+  assert.equal(rashi("mean"), 3); // last degree of Cancer
+  assert.equal(rashi("true"), 4); // first degrees of Leo, as in Parashara's Light
+  assert.equal(rashi(), 4);
 });

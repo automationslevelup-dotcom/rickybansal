@@ -1,3 +1,4 @@
+import { DEFAULT_RAHU } from "../calcSettings";
 import {
   PLANET_NAMES, PLANET_HI, PLANET_ABBR, SIGNS_EN, WEEKDAY_LORD, birthInstantUTC, degMinSec, houseIndexFromStarts, kpAyanamsa,
   lordsOf, nakshatraOf, norm360, placidusCuspsTropical, signIndexOf, siderealPlanets, vedicWeekday, tropicalAscMc,
@@ -15,7 +16,7 @@ export interface KpChart {
   ayanamsa: number; ascendant: number; mc: number; cusps: KpCusp[]; planets: KpPlanet[];
 }
 
-export function computeKpChart(p: BirthInput, rahu: RahuMode = "mean"): KpChart {
+export function computeKpChart(p: BirthInput, rahu: RahuMode = DEFAULT_RAHU): KpChart {
   const at = birthInstantUTC(p);
   const ay = kpAyanamsa(at);
   const trop = placidusCuspsTropical(at, p.lat, p.lon);
@@ -97,7 +98,7 @@ export interface RulingPlanets {
 }
 
 /** Ruling planets for a moment/place: day lord, Lagna (sign/star/sub) lords, Moon (sign/star/sub) lords. */
-export function rulingPlanets(at: Date, lat: number, lon: number, tz: number, rahu: RahuMode = "mean"): RulingPlanets {
+export function rulingPlanets(at: Date, lat: number, lon: number, tz: number, rahu: RahuMode = DEFAULT_RAHU): RulingPlanets {
   const ay = kpAyanamsa(at);
   const asc = norm360(tropicalAscMc(at, lat, lon).asc - ay);
   const moon = siderealPlanets(at, "kp", rahu).find((p) => p.name === "Moon")!;

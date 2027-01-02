@@ -2,6 +2,7 @@
  * One-call analysis used by the Chart / Yog / Dosha / Dasha / Ashtakvarg pages.
  * Built on the SAME computeKundli() the prescription pad uses, so every page agrees with the pad.
  */
+import { DEFAULT_RAHU } from "../calcSettings";
 import { computeKundli, computeFullDasha, type MahaDasha } from "../vedic";
 import { vargaSign } from "../varga";
 import { HI_TO_EN, PLANET_HI, SIGN_LORD, SIGNS_EN, birthInstantUTC, type BirthInput, type PlanetName, type RahuMode } from "./core";
@@ -280,7 +281,7 @@ function findDoshas(pl: APlanet[], asc: number, yogs: Yog[], transit: TransitRow
 
 /* ---------------- main ---------------- */
 
-export function computeAnalysis(b: BirthInput, rahu: RahuMode = "mean", now = new Date()): Analysis {
+export function computeAnalysis(b: BirthInput, rahu: RahuMode = DEFAULT_RAHU, now = new Date()): Analysis {
   const k = computeKundli({ day: b.day, month: b.month, year: b.year, hour: b.hour, min: b.min, lat: b.lat, lon: b.lon, tzone: b.tzone, rahuMode: rahu });
   const asc = k.asc_rashi;
   const planets: APlanet[] = k.planets.map((p) => {

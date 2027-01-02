@@ -1,5 +1,6 @@
 "use client";
 
+import { DEFAULT_RAHU } from "@/lib/calcSettings";
 import { useState } from "react";
 import type { KpChart, EventResult, HouseSignificators, PlanetSignification, RulingPlanets, PlanetEventRow } from "@/lib/astro/kp";
 import { BirthFormCard, Card, Notice, Pills, Tabs, PLANET_UI_COLOR, birthBody, birthError, postJson, td, th, useBirth, inputCls } from "./shared";
@@ -41,7 +42,7 @@ export function KpView() {
       <BirthFormCard value={birth} onChange={setBirth} onSubmit={() => run()} busy={busy} submitLabel="Generate KP chart">
         <div className="ml-auto flex items-center gap-2">
           <span className="text-xs font-semibold text-ink/70">Rahu</span>
-          <Pills label="Rahu type" value={(rahu || "mean") as "mean" | "true"} options={[["mean", "Mean (default)"], ["true", "True"]]}
+          <Pills label="Rahu type" value={(rahu || DEFAULT_RAHU) as "mean" | "true"} options={[["true", "True (default)"], ["mean", "Mean"]]}
             onChange={(v) => { setRahu(v); if (data) run({ rahu: v }); }} />
         </div>
       </BirthFormCard>

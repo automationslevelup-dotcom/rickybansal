@@ -25,7 +25,7 @@ Both pages and all prescription record API operations require the secure HttpOnl
 Default database name: `tathastu_prescriptions`. Existing collections are retained from the module: prescription consultations and configurable pad content. Configure a separate MongoDB database for this client; do not reuse another client’s database.
 
 ## Calculation engine (merged build)
-- Lahiri ayanamsa matches Swiss Ephemeris (<0.0005°). Mean Rahu is default; `rahuMode: "true"` uses the osculating node (`lib/node.ts`).
+- Lahiri ayanamsa matches Swiss Ephemeris (<0.0005°). True Rahu (osculating node, `lib/node.ts`) is the default, to agree with Parashara's Light; change `DEFAULT_RAHU` in `lib/calcSettings.ts` or pass `rahuMode: "mean"` for the mean node.
 - `lib/varga.ts` — 16 Shodashavarga mappings. `lib/aspects.ts` — Parashari aspects. `computeKundli()` returns a `settings` snapshot.
 - Tests: `npm test` (34 tests). Typecheck: `npm run typecheck`.
 - Lal Kitab: standard cyclic age map is seeded as approved; remedy rules are never seeded (admin adds them).
